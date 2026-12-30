@@ -131,6 +131,21 @@ def test_emotion_text_validator_catches_problems():
     assert validate_emotion_text(" • привет\r\n") != []
 
 
+def test_emotion_text_keeps_spaces_between_numbers():
+    blocks = [
+        Block("paragraph", "Числа: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9."),
+        Block("paragraph", "Дроби: 2,3, 4,5, 6,7."),
+        Block("paragraph", "В 2026, конечно, всё верно."),
+    ]
+    text = render_emotion_text(blocks, ConversionOptions())
+    assert text == (
+        " числа: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9.\r\n"
+        " дроби: 2,3, 4,5, 6,7.\r\n"
+        " в 2026,конечно,всё верно.\r\n"
+    )
+    assert validate_emotion_text(text) == []
+
+
 def test_validator_finds_blank_and_short_lines():
     assert validate_brf("ABC\r\n\r\nDEF\r\n") != []
     assert validate_brf("DECODED\r\n") != [] or validate_brf("X" * 41 + "\r\n") != []

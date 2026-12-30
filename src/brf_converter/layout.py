@@ -178,9 +178,13 @@ def render_emotion_text(blocks: list[Block], options: ConversionOptions) -> str:
         # Plain-text importers also represent bullet lines as ordinary
         # paragraphs, so remove a leading bullet glyph regardless of block kind.
         text = _BULLET_PREFIX_RE.sub("", text).strip()
-        # A comma must be adjacent to the following word in the source text,
-        # otherwise the eMotion text translator shows an unwanted blank cell.
-        text = re.sub(r",[ \t]+", ",", text)
+        # A comma must normally be adjacent to the following word in the source
+        # text, otherwise the eMotion text translator shows an unwanted blank
+        # cell.  There is one essential exception: a comma between two numbers.
+        # That is a list separator, not a decimal comma.  Keeping its following
+        # space lets eMotion emit a new digit sign for the next number; without
+        # the space "2, 3, 4" would be translated as one numeric string.
+        text = re.sub(r"(?<!\d),[ \t]+|,[ \t]+(?!\d)", ",", text)
         if options.capital_mode == "literary":
             text = text.lower()
         if block.kind == "heading":
