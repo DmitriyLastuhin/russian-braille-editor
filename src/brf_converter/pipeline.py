@@ -6,6 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from .braille import BrailleEngineError, translate_lines
+from .book import append_table_of_contents, paginate_lines
+from .emphasis import decorate_spans, decorate_with_braille_markers, parse_marked
 from .extractors.dispatch import extract_document
 from .hyphenation import hyphen_positions
 from .layout import render_brf, render_clean_text, render_emotion_text
@@ -28,7 +30,9 @@ _KINDS = {
 def _normalize_blocks(blocks: list[Block], warnings: list[str]) -> list[Block]:
     result: list[Block] = []
     for block in blocks:
-        text, w = normalize_inline(block.text)
+        source = decorate_spans(block.text, block.emphasis) if block.emphasis else block.text
+        text, w = normalize_inline(source)
+        text, spans = parse_marked(text)
         warnings.extend(w)
         if not text:
             continue
@@ -36,7 +40,7 @@ def _normalize_blocks(blocks: list[Block], warnings: list[str]) -> list[Block]:
         level = block.level if kind == "heading" else block.level
         if kind == "heading":
             level = max(1, min(6, level or 1))
-        result.append(Block(kind=kind, text=text, level=level))
+        result.append(Block(kind=kind, text=text, level=level, emphasis=spans))
     return result
 
 
@@ -54,10 +58,12 @@ def _without_footnotes(blocks: list[Block]) -> list[Block]:
             if not any(b.kind == "footnote" for b in blocks[i:]):
                 continue
         if had_footnotes:
+            new_text = re.sub(r"\[\d{1,4}\]", "", block.text)
             block = Block(
                 kind=block.kind,
-                text=re.sub(r"\[\d{1,4}\]", "", block.text),
+                text=new_text,
                 level=block.level,
+                emphasis=block.emphasis if new_text == block.text else [],
             )
         if block.text.strip():
             result.append(block)
@@ -113,7 +119,10 @@ def convert_file(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        extraction = extract_document(src)
+        extraction = extract_document(
+            src,
+            inline_footnotes=opts.inline_footnotes and opts.include_footnotes,
+        )
     except ConversionError:
         raise
     except ValueError as exc:
@@ -128,9 +137,15 @@ def convert_file(
     if not blocks:
         raise ConversionError("в документе не найден текст для преобразования")
 
+    translation_sources = [
+        decorate_with_braille_markers(block.text, block.emphasis)
+        if opts.emphasis and block.emphasis
+        else block.text
+        for block in blocks
+    ]
     try:
         translated, messages = translate_lines(
-            [b.text for b in blocks], capital_mode=opts.capital_mode
+            translation_sources, capital_mode=opts.capital_mode
         )
     except (BrailleEngineError, ValueError) as exc:
         raise ConversionError(str(exc)) from exc
@@ -139,16 +154,42 @@ def convert_file(
     hyphen_lines = None
     if opts.hyphenate:
         hyphen_lines, hyphen_messages = hyphen_positions(
-            [block.text for block in blocks],
+            translation_sources,
             translated,
             capital_mode=opts.capital_mode,
         )
         warnings.extend(hyphen_messages)
-    lines = render_brf(blocks, translated, opts, hyphen_lines)
+    heading_positions: list[tuple[int, int]] = []
+    lines = render_brf(
+        blocks,
+        translated,
+        opts,
+        hyphen_lines,
+        heading_positions=heading_positions,
+    )
     if not lines:
         raise ConversionError("после вёрстки не осталось строк")
-    content = "\r\n".join(lines) + "\r\n"
-    problems = validate_brf(content, width=opts.width)
+    if opts.table_of_contents:
+        lines, toc_warnings = append_table_of_contents(
+            lines, blocks, translated, heading_positions, opts
+        )
+        warnings.extend(toc_warnings)
+
+    final_line_count = len(lines)
+    if opts.page_numbers:
+        content, page_warnings = paginate_lines(
+            lines,
+            width=opts.width,
+            lines_per_page=opts.lines_per_page,
+            capital_mode=opts.capital_mode,
+        )
+        warnings.extend(page_warnings)
+        final_line_count = content.count("\r\n")
+    else:
+        content = "\r\n".join(lines) + "\r\n"
+    problems = validate_brf(
+        content, width=opts.width, allow_form_feed=opts.page_numbers
+    )
     if problems:
         raise ConversionError("BRF не прошёл проверку: " + "; ".join(problems))
 
@@ -164,7 +205,7 @@ def convert_file(
         brf_path=brf_path,
         warnings=_dedupe(warnings),
         block_count=len(blocks),
-        line_count=len(lines),
+        line_count=final_line_count,
         output_bytes=len(content.encode("ascii")),
     )
 
@@ -185,7 +226,7 @@ def convert_file(
             _write_atomic(emotion_path, emotion.encode("utf-8"))
             result.emotion_path = emotion_path
 
-    result.message = f"готово: {len(lines)} строк BRF, {len(blocks)} блоков"
+    result.message = f"готово: {final_line_count} строк BRF, {len(blocks)} блоков"
     if warnings:
         result.message += f", предупреждений: {len(result.warnings)}"
     return result

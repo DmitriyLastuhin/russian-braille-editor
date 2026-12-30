@@ -62,6 +62,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--no-footnotes", action="store_true")
+    p.add_argument("--no-emphasis", action="store_true",
+                   help="не сохранять пометки курсива и жирного")
+    p.add_argument("--no-inline-footnotes", action="store_true",
+                   help="не вставлять сноски по месту ссылки (вынести в конец)")
+    p.add_argument("--no-toc", action="store_true",
+                   help="не добавлять оглавление из заголовков")
+    p.add_argument("--no-page-numbers", action="store_true",
+                   help="не разбивать BRF на пронумерованные страницы")
+    p.add_argument("--lines-per-page", type=int, default=26,
+                   help="строк на странице при постраничной нумерации (по умолчанию 26)")
     p.add_argument(
         "--no-hyphenation", action="store_true",
         help="не переносить слова по словарю (разрывать только по границе строки)",
@@ -79,6 +89,9 @@ def main(argv: list[str] | None = None) -> int:
     if not 0 <= args.indent <= 12:
         print("Ошибка: отступ должен быть от 0 до 12 ячеек", file=sys.stderr)
         return 2
+    if not 3 <= args.lines_per_page <= 200:
+        print("Ошибка: число строк на странице должно быть от 3 до 200", file=sys.stderr)
+        return 2
     paths = _expand_inputs(args.inputs)
     if not paths:
         print("Не найдено входных файлов.", file=sys.stderr)
@@ -92,6 +105,11 @@ def main(argv: list[str] | None = None) -> int:
         output_clean_text=not args.no_text,
         output_emotion_text=not args.no_emotion_text,
         include_footnotes=not args.no_footnotes,
+        emphasis=not args.no_emphasis,
+        inline_footnotes=not args.no_inline_footnotes,
+        table_of_contents=not args.no_toc,
+        page_numbers=not args.no_page_numbers,
+        lines_per_page=args.lines_per_page,
         hyphenate=not args.no_hyphenation,
         overwrite=args.overwrite,
     )

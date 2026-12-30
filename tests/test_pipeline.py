@@ -41,7 +41,7 @@ def test_all_formats_end_to_end(tmp_path, suffix, maker):
     data = result.brf_path.read_bytes()
     assert data
     text = data.decode("ascii")
-    assert validate_brf(text) == []
+    assert validate_brf(text, allow_form_feed=True) == []
     assert not any(ord(ch) > 127 for ch in text)
     assert validate_clean_text(result.text_path.read_text("utf-8-sig")) == []
     assert validate_emotion_text(result.emotion_path.read_bytes().decode("utf-8")) == []
@@ -92,12 +92,118 @@ def test_hyphenation_is_on_by_default_and_can_be_disabled(tmp_path):
     assert hyphen_text != plain_text
 
 
+def test_emphasis_markers_are_added_to_brf(tmp_path):
+    source = factory.make_docx(tmp_path / "book.docx")
+    result = convert_file(source, tmp_path / "out")
+    text = result.brf_path.read_text("ascii")
+    assert "_KURSIWN!& FRAGMENT_" in text
+    without = convert_file(
+        source,
+        tmp_path / "plain",
+        options=ConversionOptions(emphasis=False),
+    )
+    assert "_KURSIWN!& FRAGMENT_" not in without.brf_path.read_text("ascii")
+
+
+def test_odt_footnotes_are_inline_by_default(tmp_path):
+    source = factory.make_odt(tmp_path / "book.odt")
+    inline = convert_file(source, tmp_path / "inline")
+    clean = inline.text_path.read_text("utf-8-sig")
+    assert "Абзац с примечанием (сноска: Текст примечания.)." in clean
+    assert "[1]" not in clean
+    at_end = convert_file(
+        source,
+        tmp_path / "end",
+        options=ConversionOptions(inline_footnotes=False),
+    )
+    end_clean = at_end.text_path.read_text("utf-8-sig")
+    assert "Абзац с примечанием[1]." in end_clean
+    assert "1. Текст примечания." in end_clean
+
+
+def test_docx_footnote_is_inserted_at_reference(tmp_path):
+    source = factory.make_docx_with_footnote(tmp_path / "book.docx")
+    result = convert_file(
+        source,
+        tmp_path / "inline",
+        options=ConversionOptions(table_of_contents=False, page_numbers=False),
+    )
+    clean = result.text_path.read_text("utf-8-sig")
+    assert clean.strip() == (
+        "Текст со сноской (сноска: Текст сноски.) и продолжение."
+    )
+    assert "Примечания" not in clean
+    at_end = convert_file(
+        source,
+        tmp_path / "end",
+        options=ConversionOptions(
+            inline_footnotes=False,
+            table_of_contents=False,
+            page_numbers=False,
+        ),
+    )
+    end_clean = at_end.text_path.read_text("utf-8-sig")
+    assert "Текст со сноской и продолжение." in end_clean
+    assert "Примечания" in end_clean
+    assert "Текст сноски." in end_clean
+
+
+def test_contents_and_page_numbers(tmp_path):
+    source = tmp_path / "book.md"
+    source.write_text(
+        "# Глава первая\n\nПервый абзац.\n\n## Раздел второй\n\nВторой абзац.\n",
+        encoding="utf-8",
+    )
+    result = convert_file(
+        source,
+        tmp_path / "pages",
+        options=ConversionOptions(page_numbers=True, lines_per_page=8),
+    )
+    text = result.brf_path.read_text("ascii")
+    assert "OGLAWLENIE" in text
+    assert "GLAWA PERWA$ - #A" in text
+    assert "\f" in text
+    assert text.splitlines()[0].rstrip().endswith("#A")
+    assert validate_brf(text, allow_form_feed=True) == []
+    without_toc = convert_file(
+        source,
+        tmp_path / "no-toc",
+        options=ConversionOptions(table_of_contents=False),
+    )
+    assert "OGLAWLENIE" not in without_toc.brf_path.read_text("ascii")
+
+
+def test_contents_lists_later_page_numbers(tmp_path):
+    source = tmp_path / "book.md"
+    source.write_text(
+        "# Глава первая\n\nПервый абзац один.\n\nВторой абзац два.\n\n"
+        "Третий абзац три.\n\nЧетвёртый абзац четыре.\n\n"
+        "# Глава вторая\n\nПятый абзац пять.\n",
+        encoding="utf-8",
+    )
+    result = convert_file(
+        source,
+        tmp_path / "out",
+        options=ConversionOptions(
+            lines_per_page=8, hyphenate=False, width=40
+        ),
+    )
+    text = result.brf_path.read_text("ascii")
+    assert "GLAWA PERWA$ - #A" in text
+    assert "GLAWA WTORA$ - #B" in text
+
+
 def test_width_and_indent_options(tmp_path):
     source = factory.make_txt(tmp_path / "book.txt")
     result = convert_file(
         source,
         tmp_path / "out",
-        options=ConversionOptions(width=32, paragraph_indent=0, heading_separators=False),
+        options=ConversionOptions(
+            width=32,
+            paragraph_indent=0,
+            heading_separators=False,
+            page_numbers=False,
+        ),
     )
     lines = result.brf_path.read_text("ascii").splitlines()
     assert max(map(len, lines)) <= 32
@@ -159,4 +265,6 @@ def test_legacy_doc_end_to_end(tmp_path):
     result = convert_file(fixture, tmp_path / "out")
     assert result.ok
     assert result.brf_path and result.brf_path.exists()
-    assert validate_brf(result.brf_path.read_text("ascii")) == []
+    assert validate_brf(
+        result.brf_path.read_text("ascii"), allow_form_feed=True
+    ) == []

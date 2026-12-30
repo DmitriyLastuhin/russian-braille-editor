@@ -248,3 +248,49 @@ def make_legacy_rtf(path: Path) -> Path:
     )
     path.write_text(rtf, encoding="ascii")
     return path
+
+
+def make_docx_with_footnote(path: Path) -> Path:
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    doc = Document()
+    p = doc.add_paragraph()
+    p.add_run("Текст со сноской")
+    ref = OxmlElement("w:footnoteReference")
+    ref.set(qn("w:id"), "1")
+    p.add_run()._r.append(ref)
+    p.add_run(" и продолжение.")
+    doc.save(str(path))
+
+    with zipfile.ZipFile(path) as zf:
+        entries = {name: zf.read(name) for name in zf.namelist()}
+    rels_name = "word/_rels/document.xml.rels"
+    rels = entries[rels_name].decode("utf-8")
+    rels = rels.replace(
+        "</Relationships>",
+        '<Relationship Id="rIdFootnotesTest" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" '
+        'Target="footnotes.xml"/></Relationships>',
+    )
+    entries[rels_name] = rels.encode("utf-8")
+    ct_name = "[Content_Types].xml"
+    ct = entries[ct_name].decode("utf-8")
+    ct = ct.replace(
+        "</Types>",
+        '<Override PartName="/word/footnotes.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>',
+    )
+    entries[ct_name] = ct.encode("utf-8")
+    entries["word/footnotes.xml"] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="1"><w:p><w:r><w:t>Текст сноски.</w:t></w:r></w:p></w:footnote>'
+        "</w:footnotes>"
+    ).encode("utf-8")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return path

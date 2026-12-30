@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from ..emphasis import parse_marked
 from ..models import Block
 
 _BULLET_RE = re.compile(r"^\s*(?:[•●▪◦‣·]|[-–—])\s+")
@@ -22,7 +23,8 @@ def add_block(
         return
     if kind == "heading" and level <= 0:
         level = 1
-    blocks.append(Block(kind=kind, text=text, level=level))
+    text, emphasis = parse_marked(text)
+    blocks.append(Block(kind=kind, text=text, level=level, emphasis=emphasis))
 
 
 def normalize_bullet(text: str) -> str:
@@ -109,4 +111,3 @@ def table_to_blocks(
 
 def split_on_formfeeds(text: str) -> list[str]:
     return [part for part in text.split("\f") if part.strip()]
-

@@ -3,7 +3,9 @@ from __future__ import annotations
 import re
 
 
-def validate_brf(content: str, *, width: int = 40) -> list[str]:
+def validate_brf(
+    content: str, *, width: int = 40, allow_form_feed: bool = False
+) -> list[str]:
     """Validate the final six-dot BRF text.
 
     Returns a list of problems; an empty list means the basic invariants hold.
@@ -14,12 +16,16 @@ def validate_brf(content: str, *, width: int = 40) -> list[str]:
         return ["пустой BRF-файл"]
     if any(ord(ch) > 127 for ch in content):
         problems.append("в BRF есть символы вне ASCII")
-    if any(ord(ch) < 32 and ch not in "\r\n" for ch in content):
+    forbidden = [
+        ch for ch in content
+        if ord(ch) < 32 and ch not in "\r\n" and not (allow_form_feed and ch == "\f")
+    ]
+    if forbidden:
         problems.append("в BRF есть недопустимые управляющие символы")
-    if "\f" in content:
+    if "\f" in content and not allow_form_feed:
         problems.append("в BRF найден разрыв страницы (form feed)")
 
-    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = content.replace("\f", "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     if not lines:

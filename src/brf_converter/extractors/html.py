@@ -5,6 +5,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from ..emphasis import mark_text
 from ..models import Block, Extraction
 from .common import add_block, normalize_bullet, table_to_blocks
 
@@ -18,16 +19,27 @@ _CONTAINERS = {
 }
 
 
-def _own_text(el: Tag) -> str:
+def _own_text(el: Tag, active_style: str = "") -> str:
     parts: list[str] = []
     for child in el.children:
         if isinstance(child, NavigableString):
             parts.append(str(child))
         elif isinstance(child, Tag):
-            if child.name == "br":
+            name = child.name.lower()
+            if name == "br":
                 parts.append("\n")
+            elif name in _SKIP:
+                continue
+            elif active_style:
+                parts.append(_own_text(child, active_style))
             else:
-                parts.append(child.get_text())
+                style = (
+                    "bold" if name in {"b", "strong"}
+                    else "italic" if name in {"i", "em"}
+                    else ""
+                )
+                text = _own_text(child, style)
+                parts.append(mark_text(text, style) if style and text else text)
     return "".join(parts)
 
 

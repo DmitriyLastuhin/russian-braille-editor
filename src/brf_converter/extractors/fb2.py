@@ -4,6 +4,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from ..emphasis import mark_text
 from ..models import Block, Extraction
 from .common import add_block, table_to_blocks
 
@@ -12,8 +13,24 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
+def _inline(el, active_style: str = "") -> str:
+    parts = [el.text or ""]
+    for child in el:
+        name = _local(child.tag)
+        style = active_style
+        if not style and name in {"emphasis", "strong"}:
+            style = "italic" if name == "emphasis" else "bold"
+        inner = _inline(child, style)
+        if style and not active_style:
+            inner = mark_text(inner, style)
+        parts.append(inner)
+        if child.tail:
+            parts.append(child.tail)
+    return "".join(parts)
+
+
 def _text(el) -> str:
-    return " ".join("".join(el.itertext()).split())
+    return " ".join(_inline(el).split())
 
 
 def extract_fb2(path: Path) -> Extraction:

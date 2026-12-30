@@ -11,6 +11,7 @@ class Block:
     kind: str = "paragraph"
     text: str = ""
     level: int = 0
+    emphasis: list[tuple[int, int, str]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -32,6 +33,11 @@ class ConversionOptions:
     output_emotion_text: bool = True
     include_footnotes: bool = True
     hyphenate: bool = True
+    emphasis: bool = True
+    inline_footnotes: bool = True
+    table_of_contents: bool = True
+    page_numbers: bool = True
+    lines_per_page: int = 26
     overwrite: bool = False
 
 

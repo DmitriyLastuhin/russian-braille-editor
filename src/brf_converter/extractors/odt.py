@@ -5,37 +5,94 @@ from pathlib import Path
 
 from lxml import etree
 
+from ..emphasis import mark_text
 from ..models import Block, Extraction
 from .common import add_block, table_to_blocks
 
 
 _NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
+    "style": "urn:oasis:names:tc:opendocument:xmlns:style:1.0",
     "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
     "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
+    "fo": "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
 }
 _TEXT_NS = "{" + _NS["text"] + "}"
 _TABLE_NS = "{" + _NS["table"] + "}"
+_STYLE_NS = "{" + _NS["style"] + "}"
+_FO_NS = "{" + _NS["fo"] + "}"
 
 
 def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
-def extract_odt(path: Path) -> Extraction:
+def extract_odt(path: Path, *, inline_footnotes: bool = False) -> Extraction:
     with zipfile.ZipFile(path) as zf:
         if "META-INF/manifest.xml" in zf.namelist():
             manifest = zf.read("META-INF/manifest.xml").decode("utf-8", "ignore")
             if "encryption-data" in manifest:
                 raise ValueError("ODT защищён паролем или зашифрован")
         content = zf.read("content.xml")
+        styles_content = zf.read("styles.xml") if "styles.xml" in zf.namelist() else None
     parser = etree.XMLParser(resolve_entities=False, no_network=True, recover=True)
     root = etree.fromstring(content, parser)
+    style_roots = [root]
+    if styles_content:
+        style_roots.append(etree.fromstring(styles_content, parser))
+
+    style_props: dict[str, tuple[str | None, bool | None, bool | None]] = {}
+    for style_root in style_roots:
+        for style in style_root.iter():
+            if _local(style.tag) != "style":
+                continue
+            name = style.get(_STYLE_NS + "name")
+            if not name:
+                continue
+            prop = style.find(_STYLE_NS + "text-properties")
+            bold: bool | None = None
+            italic: bool | None = None
+            if prop is not None:
+                weight = prop.get(_FO_NS + "font-weight")
+                if weight is not None:
+                    weight = weight.strip().lower()
+                    bold = weight in {"bold", "bolder"} or (
+                        weight.isdigit() and int(weight) >= 600
+                    )
+                slant = prop.get(_FO_NS + "font-style")
+                if slant is not None:
+                    italic = slant.strip().lower() in {"italic", "oblique"}
+            style_props[name] = (
+                style.get(_STYLE_NS + "parent-style-name"),
+                bold,
+                italic,
+            )
+
+    def style_emphasis(name: str | None) -> str:
+        if not name:
+            return ""
+        seen: set[str] = set()
+        bold_known: bool | None = None
+        italic_known: bool | None = None
+        while name and name not in seen:
+            seen.add(name)
+            parent, bold, italic = style_props.get(name, (None, None, None))
+            if bold_known is None and bold is not None:
+                bold_known = bold
+            if italic_known is None and italic is not None:
+                italic_known = italic
+            name = parent
+        if bold_known:
+            return "bold"
+        if italic_known:
+            return "italic"
+        return ""
+
     blocks: list[Block] = []
     warnings: list[str] = []
     notes: list[str] = []
 
-    def collect(el) -> str:
+    def collect(el, active_style: str = "") -> str:
         parts: list[str] = []
         if el.text:
             parts.append(el.text)
@@ -48,8 +105,12 @@ def extract_odt(path: Path) -> Extraction:
                         note_body = sub
                         break
                 if note_body is not None:
-                    notes.append(" ".join(collect(note_body).split()))
-                    parts.append(f"[{len(notes)}]")
+                    note_text = " ".join(collect(note_body).split())
+                    if inline_footnotes:
+                        parts.append(f" (сноска: {note_text})")
+                    else:
+                        notes.append(note_text)
+                        parts.append(f"[{len(notes)}]")
             elif name == "line-break":
                 parts.append("\n")
             elif name == "tab":
@@ -63,7 +124,11 @@ def extract_odt(path: Path) -> Extraction:
             elif name in {"annotation", "tracked-changes"}:
                 pass
             else:
-                parts.append(collect(child))
+                inner = collect(child, active_style)
+                style = style_emphasis(child.get(_TEXT_NS + "style-name"))
+                if style and not active_style and inner.strip():
+                    inner = mark_text(inner, style)
+                parts.append(inner)
             if child.tail:
                 parts.append(child.tail)
         return "".join(parts)
@@ -163,7 +228,7 @@ def extract_odt(path: Path) -> Extraction:
         raise ValueError("в ODT не найден office:text")
     handle_text_node(body_text)
 
-    if notes:
+    if notes and not inline_footnotes:
         add_block(blocks, "heading", "Примечания", 1)
         for number, note in enumerate(notes, 1):
             if note:
@@ -179,4 +244,3 @@ def _heading_level(el) -> int:
         return max(1, int(el.get(_TEXT_NS + "outline-level", "1")))
     except (TypeError, ValueError):
         return 1
-

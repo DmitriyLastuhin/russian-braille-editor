@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
             super().__init__(
                 None,
                 title="BRF Converter — документы в Брайль",
-                size=(980, 800),
+                size=(1000, 900),
             )
             self.SetMinSize((760, 640))
             self.inputs: list[Path] = []
@@ -142,6 +142,9 @@ def main(argv: list[str] | None = None) -> int:
             grid.Add(wx.StaticText(params_parent, label="Абзацный отступ, ячеек:"), 0, wx.ALIGN_CENTER_VERTICAL)
             self.indent_spin = wx.SpinCtrl(params_parent, min=0, max=12, initial=1, name="Абзацный отступ")
             grid.Add(self.indent_spin, 0, wx.ALIGN_CENTER_VERTICAL)
+            grid.Add(wx.StaticText(params_parent, label="Строк на странице:"), 0, wx.ALIGN_CENTER_VERTICAL)
+            self.page_lines_spin = wx.SpinCtrl(params_parent, min=3, max=200, initial=26, name="Строк на странице")
+            grid.Add(self.page_lines_spin, 0, wx.ALIGN_CENTER_VERTICAL)
 
             params_box.Add(grid, 0, wx.EXPAND | wx.ALL, 8)
             self.caps_radio = wx.RadioBox(
@@ -174,6 +177,22 @@ def main(argv: list[str] | None = None) -> int:
                 params_parent, label="&Переносить длинные слова по слогам"
             )
             self.hyphenation_check.SetValue(True)
+            self.emphasis_check = wx.CheckBox(
+                params_parent, label="Сохранять пометки &курсива и жирного"
+            )
+            self.emphasis_check.SetValue(True)
+            self.inline_footnotes_check = wx.CheckBox(
+                params_parent, label="Сноски прямо в &тексте"
+            )
+            self.inline_footnotes_check.SetValue(True)
+            self.toc_check = wx.CheckBox(
+                params_parent, label="Добавлять &оглавление"
+            )
+            self.toc_check.SetValue(True)
+            self.page_numbers_check = wx.CheckBox(
+                params_parent, label="&Нумеровать страницы"
+            )
+            self.page_numbers_check.SetValue(True)
             self.clean_text_check = wx.CheckBox(
                 params_parent, label="Сохранять очищенный &текст TXT"
             )
@@ -191,6 +210,10 @@ def main(argv: list[str] | None = None) -> int:
                 self.all_separators_check,
                 self.footnotes_check,
                 self.hyphenation_check,
+                self.emphasis_check,
+                self.inline_footnotes_check,
+                self.toc_check,
+                self.page_numbers_check,
                 self.clean_text_check,
                 self.emotion_text_check,
                 self.overwrite_check,
@@ -239,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
             for widget, key, low, high in (
                 (self.width_spin, "width", 10, 80),
                 (self.indent_spin, "indent", 0, 12),
+                (self.page_lines_spin, "lines_per_page", 3, 200),
             ):
                 try:
                     value = max(low, min(high, int(data.get(key))))
@@ -250,6 +274,10 @@ def main(argv: list[str] | None = None) -> int:
                 ("all_heading_separators", self.all_separators_check),
                 ("include_footnotes", self.footnotes_check),
                 ("hyphenate", self.hyphenation_check),
+                ("emphasis", self.emphasis_check),
+                ("inline_footnotes", self.inline_footnotes_check),
+                ("table_of_contents", self.toc_check),
+                ("page_numbers", self.page_numbers_check),
                 ("output_clean_text", self.clean_text_check),
                 ("output_emotion_text", self.emotion_text_check),
                 ("overwrite", self.overwrite_check),
@@ -270,11 +298,16 @@ def main(argv: list[str] | None = None) -> int:
             data = {
                 "width": self.width_spin.GetValue(),
                 "indent": self.indent_spin.GetValue(),
+                "lines_per_page": self.page_lines_spin.GetValue(),
                 "capital_mode": "detailed" if self.caps_radio.GetSelection() == 1 else "literary",
                 "heading_separators": self.separators_check.GetValue(),
                 "all_heading_separators": self.all_separators_check.GetValue(),
                 "include_footnotes": self.footnotes_check.GetValue(),
                 "hyphenate": self.hyphenation_check.GetValue(),
+                "emphasis": self.emphasis_check.GetValue(),
+                "inline_footnotes": self.inline_footnotes_check.GetValue(),
+                "table_of_contents": self.toc_check.GetValue(),
+                "page_numbers": self.page_numbers_check.GetValue(),
                 "output_clean_text": self.clean_text_check.GetValue(),
                 "output_emotion_text": self.emotion_text_check.GetValue(),
                 "overwrite": self.overwrite_check.GetValue(),
@@ -347,7 +380,9 @@ def main(argv: list[str] | None = None) -> int:
                 self.add_files_btn, self.add_folder_btn, self.clear_btn,
                 self.choose_output_btn, self.output_ctrl, self.width_spin,
                 self.indent_spin, self.caps_radio, self.separators_check,
-                self.all_separators_check, self.footnotes_check, self.hyphenation_check, self.clean_text_check,
+                self.all_separators_check, self.footnotes_check, self.hyphenation_check,
+                self.emphasis_check, self.inline_footnotes_check, self.toc_check,
+                self.page_numbers_check, self.page_lines_spin, self.clean_text_check,
                 self.emotion_text_check,
                 self.overwrite_check,
             ):
@@ -514,6 +549,11 @@ def main(argv: list[str] | None = None) -> int:
                 output_emotion_text=self.emotion_text_check.GetValue(),
                 include_footnotes=self.footnotes_check.GetValue(),
                 hyphenate=self.hyphenation_check.GetValue(),
+                emphasis=self.emphasis_check.GetValue(),
+                inline_footnotes=self.inline_footnotes_check.GetValue(),
+                table_of_contents=self.toc_check.GetValue(),
+                page_numbers=self.page_numbers_check.GetValue(),
+                lines_per_page=self.page_lines_spin.GetValue(),
                 overwrite=self.overwrite_check.GetValue(),
             )
 

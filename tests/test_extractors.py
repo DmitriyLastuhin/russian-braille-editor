@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 
 from brf_converter.extractors.dispatch import extract_document
@@ -48,6 +49,15 @@ def test_docx_structure(tmp_path):
     assert "ё" in flat and "https://example.com/test_1" in flat
 
 
+def test_docx_keeps_italic_range(tmp_path):
+    ex = extract_document(factory.make_docx(tmp_path / "book.docx"))
+    paragraph = next(b for b in ex.blocks if b.kind == "paragraph")
+    assert paragraph.emphasis
+    start, end, style = paragraph.emphasis[0]
+    assert style == "italic"
+    assert paragraph.text[start:end] == "курсивный фрагмент"
+
+
 def test_pdf_columns_repeated_headers_and_hyphen(tmp_path):
     path = factory.make_pdf(tmp_path / "book.pdf")
     ex = extract_document(path)
@@ -72,6 +82,15 @@ def test_html_structure_and_nested_list(tmp_path):
     assert "Первый пунктВложенный пункт" not in flat
     assert "• Вложенный пункт" in texts(ex)
     assert "Имя — А; Значение — 1." in flat
+
+
+def test_html_keeps_bold_span(tmp_path):
+    ex = extract_document(factory.make_html(tmp_path / "article.html"))
+    paragraph = next(b for b in ex.blocks if b.kind == "paragraph")
+    assert any(
+        paragraph.text[start:end] == "выделением" and style == "bold"
+        for start, end, style in paragraph.emphasis
+    )
 
 
 def test_markdown(tmp_path):
@@ -108,6 +127,37 @@ def test_odt_footnote_and_list(tmp_path):
     assert "Абзац с примечанием[1]." in flat
     assert "1. Текст примечания." in flat
     assert "list_item" in kinds(ex)
+
+
+def test_odt_footnote_can_be_inlined(tmp_path):
+    ex = extract_document(factory.make_odt(tmp_path / "book.odt"), inline_footnotes=True)
+    flat = "\n".join(texts(ex))
+    assert "Абзац с примечанием (сноска: Текст примечания.)." in flat
+    assert "1. Текст примечания." not in flat
+
+
+def test_odt_keeps_bold_span_from_automatic_style(tmp_path):
+    content = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<office:document-content '
+        'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+        'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+        'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">'
+        "<office:automatic-styles><style:style style:name=\"T1\" style:family=\"text\">"
+        '<style:text-properties fo:font-weight="bold"/></style:style>'
+        "</office:automatic-styles><office:body><office:text>"
+        '<text:p>Это <text:span text:style-name="T1">жирный</text:span> текст.</text:p>'
+        "</office:text></office:body></office:document-content>"
+    )
+    path = tmp_path / "emph.odt"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        zf.writestr("content.xml", content)
+    ex = extract_document(path)
+    block = ex.blocks[0]
+    assert block.text == "Это жирный текст."
+    assert block.emphasis == [(4, 10, "bold")]
 
 
 def test_xlsx_and_pptx(tmp_path):

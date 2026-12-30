@@ -8,6 +8,7 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 from lxml import etree
 
 from ..models import Block, Extraction
@@ -83,36 +84,124 @@ def _row_is_header(row) -> bool:
     return saw_text
 
 
-def _read_notes(zf: zipfile.ZipFile, name: str) -> list[str]:
+def _read_notes(zf: zipfile.ZipFile, name: str) -> dict[str, str]:
     if name not in zf.namelist():
-        return []
+        return {}
     try:
         root = etree.fromstring(zf.read(name))
     except Exception:
-        return []
-    result: list[str] = []
+        return {}
+    result: dict[str, str] = {}
     for note in root.findall(f"{{{_W_NS}}}footnote"):
         typ = note.get(f"{{{_W_NS}}}type", "")
         if typ in {"separator", "continuationSeparator", "continuationNotice"}:
             continue
+        note_id = note.get(f"{{{_W_NS}}}id")
         parts = [t.text or "" for t in note.iter(f"{{{_W_NS}}}t")]
         text = " ".join("".join(parts).split())
-        if text:
-            result.append(text)
+        if text and note_id is not None:
+            result[str(note_id)] = text
     return result
 
 
-def extract_docx(path: Path) -> Extraction:
+def _effective_flag(run: Run, paragraph: Paragraph, attr: str) -> bool:
+    value = getattr(run, attr)
+    if value is not None:
+        return bool(value)
+    style = run.style
+    seen: set[int] = set()
+    while style is not None and id(style) not in seen:
+        seen.add(id(style))
+        value = getattr(style.font, attr)
+        if value is not None:
+            return bool(value)
+        style = style.base_style
+    style = paragraph.style
+    seen.clear()
+    while style is not None and id(style) not in seen:
+        seen.add(id(style))
+        value = getattr(style.font, attr)
+        if value is not None:
+            return bool(value)
+        style = style.base_style
+    return False
+
+
+def _paragraph_text(
+    paragraph: Paragraph,
+    *,
+    inline_footnotes: bool,
+    footnotes: dict[str, str],
+    endnotes: dict[str, str],
+) -> tuple[str, list[tuple[int, int, str]]]:
+    """Return paragraph text plus character spans carrying italic/bold."""
+
+    parts: list[str] = []
+    spans: list[tuple[int, int, str]] = []
+    offset = 0
+    for r_el in paragraph._p.iter(qn("w:r")):
+        run = Run(r_el, paragraph)
+        text = run.text
+        style = ""
+        if text.strip():
+            if _effective_flag(run, paragraph, "bold"):
+                style = "bold"
+            elif _effective_flag(run, paragraph, "italic"):
+                style = "italic"
+        if style:
+            start, end = offset, offset + len(text)
+            while start < end and text[start - offset].isspace():
+                start += 1
+            while end > start and text[end - offset - 1].isspace():
+                end -= 1
+            if end > start:
+                spans.append((start, end, style))
+        parts.append(text)
+        offset += len(text)
+        if inline_footnotes:
+            notes: list[str] = []
+            for ref in r_el.iter():
+                if ref.tag == qn("w:footnoteReference"):
+                    note_id = ref.get(qn("w:id"))
+                    note_text = footnotes.get(str(note_id)) if note_id is not None else None
+                    if note_text:
+                        notes.append(note_text)
+                elif ref.tag == qn("w:endnoteReference"):
+                    note_id = ref.get(qn("w:id"))
+                    note_text = endnotes.get(str(note_id)) if note_id is not None else None
+                    if note_text:
+                        notes.append(note_text)
+            if notes:
+                addition = "".join(f" (сноска: {note})" for note in notes)
+                parts.append(addition)
+                offset += len(addition)
+    return "".join(parts), spans
+
+
+def extract_docx(path: Path, *, inline_footnotes: bool = False) -> Extraction:
     doc = Document(str(path))
     blocks: list[Block] = []
     warnings: list[str] = []
     counters: dict[tuple[str, int], int] = {}
+    footnotes: dict[str, str] = {}
+    endnotes: dict[str, str] = {}
+    try:
+        with zipfile.ZipFile(path) as zf:
+            footnotes = _read_notes(zf, "word/footnotes.xml")
+            endnotes = _read_notes(zf, "word/endnotes.xml")
+    except (OSError, zipfile.BadZipFile):
+        warnings.append("не удалось проверить сноски DOCX")
 
     body = doc.element.body
     for child in body.iterchildren():
         if child.tag == qn("w:p"):
             paragraph = Paragraph(child, doc)
-            text = paragraph.text
+            text, emphasis = _paragraph_text(
+                paragraph,
+                inline_footnotes=inline_footnotes,
+                footnotes=footnotes,
+                endnotes=endnotes,
+            )
             if not text.strip():
                 continue
             level = _heading_level(paragraph)
@@ -154,6 +243,18 @@ def extract_docx(path: Path) -> Extraction:
                 kind = "verse" if len(lines) > 1 else "paragraph"
                 for line in lines:
                     add_block(blocks, kind, line)
+                if len(lines) == 1 and emphasis:
+                    offset = len(text) - len(text.lstrip())
+                    stripped = text.strip()
+                    adjusted = [
+                        (max(0, start - offset), min(len(stripped), end - offset), style)
+                        for start, end, style in emphasis
+                    ]
+                    blocks[-1].emphasis = [
+                        (start, end, style)
+                        for start, end, style in adjusted
+                        if end > start
+                    ]
         elif child.tag == qn("w:tbl"):
             table = Table(child, doc)
             rows = [[cell.text for cell in row.cells] for row in table.rows]
@@ -162,19 +263,10 @@ def extract_docx(path: Path) -> Extraction:
             has_header = _row_is_header(table.rows[0])
             blocks.extend(table_to_blocks(rows, has_header=has_header))
 
-    footnotes: list[str] = []
-    endnotes: list[str] = []
-    try:
-        with zipfile.ZipFile(path) as zf:
-            footnotes = _read_notes(zf, "word/footnotes.xml")
-            endnotes = _read_notes(zf, "word/endnotes.xml")
-    except (OSError, zipfile.BadZipFile):
-        warnings.append("не удалось проверить сноски DOCX")
-
-    if footnotes or endnotes:
+    if not inline_footnotes and (footnotes or endnotes):
         add_block(blocks, "heading", "Примечания", 1)
         number = 1
-        for note in footnotes + endnotes:
+        for note in list(footnotes.values()) + list(endnotes.values()):
             add_block(blocks, "footnote", f"{number}. {normalize_bullet(note)}")
             number += 1
 

@@ -107,6 +107,7 @@ def render_brf(
     translated_lines: list[str],
     options: ConversionOptions,
     hyphen_lines: list[set[int]] | None = None,
+    heading_positions: list[tuple[int, int]] | None = None,
 ) -> list[str]:
     """Combine translated blocks into the final no-blank-line BRF layout."""
 
@@ -134,6 +135,9 @@ def render_brf(
             if should_separate and not previous_was_separator:
                 out.append("-" * width)
                 previous_was_separator = True
+
+        if block.kind == "heading" and heading_positions is not None:
+            heading_positions.append((block_index, len(out)))
 
         if block.kind == "heading":
             wrapped = wrap_brf(translated, width=width)
