@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from emotion_converter.braille import translate_lines, translate_text
-from emotion_converter.layout import render_brf, wrap_brf
-from emotion_converter.models import Block, ConversionOptions
-from emotion_converter.normalize import normalize_inline
-from emotion_converter.validator import validate_brf
+from brf_converter.braille import translate_lines, translate_text
+from brf_converter.layout import render_brf, wrap_brf
+from brf_converter.models import Block, ConversionOptions
+from brf_converter.normalize import normalize_inline
+from brf_converter.validator import validate_brf
 
 
 def test_russian_literary_translation_basic():

@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         def __init__(self) -> None:
             super().__init__(
                 None,
-                title="Braille eMotion — конвертор документов",
+                title="BRF Converter — документы в Брайль",
                 size=(980, 800),
             )
             self.SetMinSize((760, 640))
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             self.busy = False
             self.cancel_event = threading.Event()
             self._done_indices: set[int] = set()
-            self._out_dir = Path.home() / "Documents" / "Braille eMotion"
+            self._out_dir = Path.home() / "Documents" / "BRF Converter"
             icon = app_icon_path()
             if icon.is_file():
                 try:
@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
             panel = wx.Panel(self)
             root = wx.BoxSizer(wx.VERTICAL)
 
-            title = wx.StaticText(panel, label="Документ в Брайль для Braille eMotion")
+            title = wx.StaticText(panel, label="BRF Converter")
             font = title.GetFont()
             font.SetPointSize(font.GetPointSize() + 3)
             font.SetWeight(wx.FONTWEIGHT_BOLD)
@@ -90,8 +90,8 @@ def main(argv: list[str] | None = None) -> int:
                 panel,
                 label=(
                     "Выберите один или несколько документов. Конвертор извлечёт текст, "
-                    "очистит его и создаст BRF для 40-ячеечного дисплея, а также "
-                    "очищенный текст TXT. Исходные файлы не изменяются."
+                    "очистит его и создаст стандартный файл BRF для тактильного дисплея, "
+                    "а также очищенный текст TXT. Исходные файлы не изменяются."
                 ),
             )
             intro.Wrap(920)
@@ -428,8 +428,8 @@ def main(argv: list[str] | None = None) -> int:
 
         def _about(self) -> None:
             wx.MessageBox(
-                f"Конвертор документов для Braille eMotion\nВерсия {__version__}\n\n"
-                "Русский литературный Брайль, BRF для 40-ячеечного дисплея, "
+                f"BRF Converter\nВерсия {__version__}\n\n"
+                "Русский литературный Брайль, стандартный BRF для тактильных дисплеев, "
                 "очистка текста и пакетная обработка.",
                 "О программе",
                 wx.OK | wx.ICON_INFORMATION,
@@ -585,8 +585,8 @@ def main(argv: list[str] | None = None) -> int:
 
     class ConverterApp(wx.App):
         def OnInit(self) -> bool:
-            self.SetAppName("Braille eMotion Converter")
-            self.SetAppDisplayName("Braille eMotion Converter")
+            self.SetAppName("BRF Converter")
+            self.SetAppDisplayName("BRF Converter")
             self.frame = ConverterFrame()
             self.SetTopWindow(self.frame)
             self.frame.Show()

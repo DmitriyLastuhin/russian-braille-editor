@@ -1,4 +1,4 @@
-from emotion_converter.cli import main
+from brf_converter.cli import main
 
 
 if __name__ == "__main__":

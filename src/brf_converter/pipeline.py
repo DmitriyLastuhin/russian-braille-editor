@@ -103,7 +103,7 @@ def convert_file(
     src = Path(input_path).expanduser().resolve()
     if not src.is_file():
         raise ConversionError(f"файл не найден: {src}")
-    out_dir = Path(output_dir).expanduser().resolve() if output_dir else src.parent / "emotion-output"
+    out_dir = Path(output_dir).expanduser().resolve() if output_dir else src.parent / "brf-output"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:

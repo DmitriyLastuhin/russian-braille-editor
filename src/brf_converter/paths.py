@@ -14,7 +14,7 @@ def resource_root() -> Path:
 
 
 def liblouis_root() -> Path:
-    override = os.environ.get("EMOTION_CONVERTER_LIBLOUIS")
+    override = os.environ.get("BRF_CONVERTER_LIBLOUIS")
     if override:
         return Path(override)
     return resource_root() / "tools" / "liblouis"

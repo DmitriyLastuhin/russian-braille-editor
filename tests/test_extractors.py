@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from emotion_converter.extractors.dispatch import extract_document
+from brf_converter.extractors.dispatch import extract_document
 from tests import factory
 
 

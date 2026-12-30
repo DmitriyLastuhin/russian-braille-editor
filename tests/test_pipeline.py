@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from emotion_converter.extractors.dispatch import SUPPORTED_EXTENSIONS
-from emotion_converter.models import ConversionError, ConversionOptions
-from emotion_converter.pipeline import convert_file, convert_many
-from emotion_converter.validator import validate_brf, validate_clean_text
+from brf_converter.extractors.dispatch import SUPPORTED_EXTENSIONS
+from brf_converter.models import ConversionError, ConversionOptions
+from brf_converter.pipeline import convert_file, convert_many
+from brf_converter.validator import validate_brf, validate_clean_text
 from tests import factory
 
 

@@ -1,4 +1,4 @@
-from emotion_converter.gui import main
+from brf_converter.gui import main
 
 
 if __name__ == "__main__":

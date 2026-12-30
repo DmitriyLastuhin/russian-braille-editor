@@ -37,8 +37,8 @@ def _expand_inputs(inputs: list[str]) -> list[Path]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="emotion-convert",
-        description="Преобразование документов в BRF для дисплея Braille eMotion 40.",
+        prog="brf-convert",
+        description="Преобразование документов в стандартные файлы BRF для тактильных дисплеев Брайля.",
     )
     p.add_argument("inputs", nargs="+", help="файлы или папки с документами")
     p.add_argument("-o", "--output-dir", help="папка для результатов")
@@ -100,4 +100,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

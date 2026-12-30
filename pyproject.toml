@@ -3,9 +3,9 @@ requires = ["setuptools>=65"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "braille-emotion-converter"
-version = "0.1.0"
-description = "Конвертор документов в BRF для тактильного дисплея Braille eMotion 40"
+name = "brf-converter"
+version = "0.2.0"
+description = "Windows-конвертор документов в стандартные файлы BRF для тактильных дисплеев Брайля"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -24,8 +24,8 @@ dependencies = [
 ]
 
 [project.scripts]
-emotion-convert = "emotion_converter.cli:main"
-emotion-convert-gui = "emotion_converter.gui:main"
+brf-convert = "brf_converter.cli:main"
+brf-convert-gui = "brf_converter.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
