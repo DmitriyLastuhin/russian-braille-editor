@@ -49,10 +49,17 @@ def build_parser() -> argparse.ArgumentParser:
         default="literary",
         help="literary — без признака заглавных; detailed — с признаком заглавных",
     )
-    p.add_argument("--indent", type=int, default=2, help="абзацный отступ в ячейках")
+    p.add_argument(
+        "--indent", type=int, default=1,
+        help="абзацный отступ в ячейках (по ГОСТ Р 58511-2019 — 1; 2 — большой абзац)",
+    )
     p.add_argument("--no-heading-separators", action="store_true")
     p.add_argument("--all-heading-separators", action="store_true")
     p.add_argument("--no-text", action="store_true", help="не сохранять очищенный TXT")
+    p.add_argument(
+        "--no-emotion-text", action="store_true",
+        help="не сохранять TXT для встроенного переводчика eMotion",
+    )
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--no-footnotes", action="store_true")
     p.add_argument("--version", action="version", version="%(prog)s " + __version__)
@@ -79,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         heading_separators=not args.no_heading_separators,
         top_level_only_separators=not args.all_heading_separators,
         output_clean_text=not args.no_text,
+        output_emotion_text=not args.no_emotion_text,
         include_footnotes=not args.no_footnotes,
         overwrite=args.overwrite,
     )
@@ -87,6 +95,10 @@ def main(argv: list[str] | None = None) -> int:
         prefix = f"[{index}/{total}]"
         if result.ok:
             print(f"{prefix} OK: {result.input_path.name} -> {result.brf_path}")
+            if result.emotion_path:
+                print(f"    для eMotion: {result.emotion_path}")
+            if result.text_path:
+                print(f"    обычный TXT: {result.text_path}")
             for warning in result.warnings:
                 print(f"    предупреждение: {warning}")
         else:

@@ -25,10 +25,11 @@ class Extraction:
 class ConversionOptions:
     width: int = 40
     capital_mode: str = "literary"  # "literary" or "detailed"
-    paragraph_indent: int = 2
+    paragraph_indent: int = 1  # ГОСТ Р 58511-2019: обычный абзац — одна клетка
     heading_separators: bool = True
     top_level_only_separators: bool = True
     output_clean_text: bool = True
+    output_emotion_text: bool = True
     include_footnotes: bool = True
     overwrite: bool = False
 
@@ -39,6 +40,7 @@ class ConversionResult:
     ok: bool
     brf_path: Path | None = None
     text_path: Path | None = None
+    emotion_path: Path | None = None
     message: str = ""
     warnings: list[str] = field(default_factory=list)
     block_count: int = 0
@@ -52,4 +54,3 @@ class ConversionError(Exception):
 
 class UnsupportedFormatError(ConversionError):
     """The input format is not supported by this build."""
-

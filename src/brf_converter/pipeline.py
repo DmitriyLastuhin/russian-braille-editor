@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .braille import BrailleEngineError, translate_lines
 from .extractors.dispatch import extract_document
-from .layout import render_brf, render_clean_text
+from .layout import render_brf, render_clean_text, render_emotion_text
 from .models import (
     Block,
     ConversionError,
@@ -15,7 +15,7 @@ from .models import (
     ConversionResult,
 )
 from .normalize import normalize_inline
-from .validator import validate_brf, validate_clean_text
+from .validator import validate_brf, validate_clean_text, validate_emotion_text
 
 
 _KINDS = {
@@ -63,20 +63,25 @@ def _without_footnotes(blocks: list[Block]) -> list[Block]:
     return result
 
 
-def _candidate_paths(input_path: Path, output_dir: Path) -> tuple[Path, Path]:
+def _candidate_paths(input_path: Path, output_dir: Path) -> tuple[Path, Path, Path]:
     stem = input_path.stem
-    return output_dir / f"{stem}-braille.brf", output_dir / f"{stem}-text.txt"
+    return (
+        output_dir / f"{stem}-braille.brf",
+        output_dir / f"{stem}-text.txt",
+        output_dir / f"{stem}-emotion.txt",
+    )
 
 
-def _unique_pair(input_path: Path, output_dir: Path) -> tuple[Path, Path]:
-    brf, txt = _candidate_paths(input_path, output_dir)
-    if not brf.exists() and not txt.exists():
-        return brf, txt
+def _unique_paths(input_path: Path, output_dir: Path) -> tuple[Path, Path, Path]:
+    brf, txt, emotion = _candidate_paths(input_path, output_dir)
+    if not brf.exists() and not txt.exists() and not emotion.exists():
+        return brf, txt, emotion
     for n in range(2, 10000):
         b = brf.with_name(f"{brf.stem} ({n}){brf.suffix}")
         t = txt.with_name(f"{txt.stem} ({n}){txt.suffix}")
-        if not b.exists() and not t.exists():
-            return b, t
+        e = emotion.with_name(f"{emotion.stem} ({n}){emotion.suffix}")
+        if not b.exists() and not t.exists() and not e.exists():
+            return b, t, e
     raise ConversionError("не удалось подобрать свободное имя для результата")
 
 
@@ -139,9 +144,9 @@ def convert_file(
         raise ConversionError("BRF не прошёл проверку: " + "; ".join(problems))
 
     if opts.overwrite:
-        brf_path, text_path = _candidate_paths(src, out_dir)
+        brf_path, text_path, emotion_path = _candidate_paths(src, out_dir)
     else:
-        brf_path, text_path = _unique_pair(src, out_dir)
+        brf_path, text_path, emotion_path = _unique_paths(src, out_dir)
 
     _write_atomic(brf_path, content.encode("ascii"))
     result = ConversionResult(
@@ -161,6 +166,15 @@ def convert_file(
         else:
             _write_atomic(text_path, clean.encode("utf-8-sig"))
             result.text_path = text_path
+
+    if opts.output_emotion_text:
+        emotion = render_emotion_text(blocks, opts)
+        emotion_problems = validate_emotion_text(emotion)
+        if emotion_problems:
+            warnings.extend(emotion_problems)
+        else:
+            _write_atomic(emotion_path, emotion.encode("utf-8"))
+            result.emotion_path = emotion_path
 
     result.message = f"готово: {len(lines)} строк BRF, {len(blocks)} блоков"
     if warnings:

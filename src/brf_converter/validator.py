@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 
 def validate_brf(content: str, *, width: int = 40) -> list[str]:
     """Validate the final six-dot BRF text.
@@ -51,3 +53,28 @@ def validate_clean_text(content: str) -> list[str]:
         problems.append("в очищенном тексте есть символ-заменитель U+FFFD")
     return problems
 
+
+def validate_emotion_text(content: str) -> list[str]:
+    """Check the plain-text companion intended for eMotion's own translator."""
+
+    problems: list[str] = []
+    if not content.strip():
+        problems.append("пустой текст для eMotion")
+    if "\ufeff" in content:
+        problems.append("в тексте для eMotion осталась метка BOM")
+    if "\r\n" not in content:
+        problems.append("текст для eMotion должен использовать окончания строк CRLF")
+    elif "\n" in content.replace("\r\n", "") or "\r" in content.replace("\r\n", ""):
+        problems.append("в тексте для eMotion есть одиночные CR или LF")
+    lines = content.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if any(not line.strip() for line in lines):
+        problems.append("в тексте для eMotion есть пустая строка")
+    if "•" in content:
+        problems.append("в тексте для eMotion остался маркер списка •")
+    if "\ufffd" in content:
+        problems.append("в тексте для eMotion есть символ-заменитель U+FFFD")
+    if re.search(r",[ \t]", content):
+        problems.append("в тексте для eMotion есть пробел после запятой")
+    return problems

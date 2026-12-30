@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from .models import Block, ConversionOptions
 
 
@@ -143,3 +145,46 @@ def render_clean_text(blocks: list[Block]) -> str:
 
     lines = [block.text.strip() for block in blocks if block.text.strip()]
     return "\n".join(lines) + ("\n" if lines else "")
+
+
+_BULLET_PREFIX_RE = re.compile(r"^\s*[•●▪◦‣·]\s*")
+
+
+def render_emotion_text(blocks: list[Block], options: ConversionOptions) -> str:
+    """Plain text prepared for the eMotion built-in text-to-Braille translator.
+
+    The device applies its own Russian literary translation to TXT files.  This
+    representation is designed around that:
+
+    - UTF-8 without BOM is written by the caller;
+    - Windows CRLF line endings;
+    - one blank cell at the start of each ordinary paragraph (two can be
+      selected for a "large paragraph" per GOST R 58511-2019);
+    - bullet glyphs are omitted because the eMotion translates them to
+      unintended cells; list items remain indented lines;
+    - spaces after commas are omitted, otherwise eMotion inserts a blank cell
+      after the comma cell; the literary Russian rule has no such blank cell;
+    - in "literary" mode the text is lower-cased so that the built-in
+      translator does not add capital signs.  In "detailed" mode the original
+      case is preserved and eMotion marks capitals with dot 45.
+    """
+
+    indent = " " * options.paragraph_indent
+    out: list[str] = []
+    for block in blocks:
+        text = block.text.strip()
+        if not text:
+            continue
+        # Plain-text importers also represent bullet lines as ordinary
+        # paragraphs, so remove a leading bullet glyph regardless of block kind.
+        text = _BULLET_PREFIX_RE.sub("", text).strip()
+        # A comma must be adjacent to the following word in the source text,
+        # otherwise the eMotion text translator shows an unwanted blank cell.
+        text = re.sub(r",[ \t]+", ",", text)
+        if options.capital_mode == "literary":
+            text = text.lower()
+        if block.kind == "heading":
+            out.append(text)
+        else:
+            out.append(indent + text)
+    return "\r\n".join(out) + ("\r\n" if out else "")

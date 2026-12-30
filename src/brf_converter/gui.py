@@ -90,8 +90,8 @@ def main(argv: list[str] | None = None) -> int:
                 panel,
                 label=(
                     "Выберите один или несколько документов. Конвертор извлечёт текст, "
-                    "очистит его и создаст стандартный файл BRF для тактильного дисплея, "
-                    "а также очищенный текст TXT. Исходные файлы не изменяются."
+                    "очистит его и создаст стандартный файл BRF, обычный очищенный TXT "
+                    "и TXT для встроенного переводчика eMotion. Исходные файлы не изменяются."
                 ),
             )
             intro.Wrap(920)
@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             grid.Add(self.width_spin, 0, wx.ALIGN_CENTER_VERTICAL)
 
             grid.Add(wx.StaticText(params_parent, label="Абзацный отступ, ячеек:"), 0, wx.ALIGN_CENTER_VERTICAL)
-            self.indent_spin = wx.SpinCtrl(params_parent, min=0, max=12, initial=2, name="Абзацный отступ")
+            self.indent_spin = wx.SpinCtrl(params_parent, min=0, max=12, initial=1, name="Абзацный отступ")
             grid.Add(self.indent_spin, 0, wx.ALIGN_CENTER_VERTICAL)
 
             params_box.Add(grid, 0, wx.EXPAND | wx.ALL, 8)
@@ -172,6 +172,10 @@ def main(argv: list[str] | None = None) -> int:
                 params_parent, label="Сохранять очищенный &текст TXT"
             )
             self.clean_text_check.SetValue(True)
+            self.emotion_text_check = wx.CheckBox(
+                params_parent, label="Готовить TXT для встроенного переводчика &eMotion"
+            )
+            self.emotion_text_check.SetValue(True)
             self.overwrite_check = wx.CheckBox(
                 params_parent, label="&Разрешить перезапись готовых файлов"
             )
@@ -181,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.all_separators_check,
                 self.footnotes_check,
                 self.clean_text_check,
+                self.emotion_text_check,
                 self.overwrite_check,
             ):
                 params_box.Add(check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
@@ -283,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.choose_output_btn, self.output_ctrl, self.width_spin,
                 self.indent_spin, self.caps_radio, self.separators_check,
                 self.all_separators_check, self.footnotes_check, self.clean_text_check,
+                self.emotion_text_check,
                 self.overwrite_check,
             ):
                 widget.Enable(not self.busy)
@@ -445,6 +451,7 @@ def main(argv: list[str] | None = None) -> int:
                 heading_separators=self.separators_check.GetValue(),
                 top_level_only_separators=not self.all_separators_check.GetValue(),
                 output_clean_text=self.clean_text_check.GetValue(),
+                output_emotion_text=self.emotion_text_check.GetValue(),
                 include_footnotes=self.footnotes_check.GetValue(),
                 overwrite=self.overwrite_check.GetValue(),
             )
@@ -521,6 +528,8 @@ def main(argv: list[str] | None = None) -> int:
                     self._log(f"    BRF: {result.brf_path}")
                 if result.text_path:
                     self._log(f"    TXT: {result.text_path}")
+                if result.emotion_path:
+                    self._log(f"    TXT для eMotion: {result.emotion_path}")
             else:
                 self._log(f"[{index}/{total}] ОШИБКА: {result.input_path.name}: {result.message}")
             for warning in result.warnings:

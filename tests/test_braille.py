@@ -3,10 +3,10 @@ from __future__ import annotations
 import pytest
 
 from brf_converter.braille import translate_lines, translate_text
-from brf_converter.layout import render_brf, wrap_brf
+from brf_converter.layout import render_brf, render_emotion_text, wrap_brf
 from brf_converter.models import Block, ConversionOptions
 from brf_converter.normalize import normalize_inline
-from brf_converter.validator import validate_brf
+from brf_converter.validator import validate_brf, validate_emotion_text
 
 
 def test_russian_literary_translation_basic():
@@ -86,8 +86,52 @@ def test_render_brf_has_no_blank_lines():
     assert validate_brf(content) == []
 
 
+def test_default_paragraph_indent_is_one_braille_cell():
+    blocks = [Block("paragraph", "Первый абзац."), Block("paragraph", "Второй абзац.")]
+    translated, _ = translate_lines([b.text for b in blocks])
+    lines = render_brf(blocks, translated, ConversionOptions())
+    assert lines[0].startswith(" ")
+    assert not lines[0].startswith("  ")
+    assert lines[1].startswith(" ")
+    assert not lines[1].startswith("  ")
+
+
+def test_emotion_text_is_prepared_for_builtin_translator():
+    blocks = [
+        Block("heading", "Заголовок", 1),
+        Block("paragraph", "Привет, мир! Это первое предложение."),
+        Block("list_item", "• первый пункт"),
+        Block("list_item", "1. нумерованный пункт"),
+        Block("paragraph", "Второй абзац."),
+    ]
+    text = render_emotion_text(blocks, ConversionOptions())
+    assert text == (
+        "заголовок\r\n"
+        " привет,мир! это первое предложение.\r\n"
+        " первый пункт\r\n"
+        " 1. нумерованный пункт\r\n"
+        " второй абзац.\r\n"
+    )
+    assert validate_emotion_text(text) == []
+    assert not text.startswith("\ufeff")
+
+
+def test_emotion_text_detailed_mode_keeps_case_and_big_paragraph():
+    blocks = [Block("paragraph", "Привет, мир!"), Block("list_item", "• Пункт")]
+    text = render_emotion_text(
+        blocks,
+        ConversionOptions(capital_mode="detailed", paragraph_indent=2),
+    )
+    assert text == "  Привет,мир!\r\n  Пункт\r\n"
+
+
+def test_emotion_text_validator_catches_problems():
+    assert validate_emotion_text("привет, мир!\n") != []
+    assert validate_emotion_text("\ufeffпривет\r\n") != []
+    assert validate_emotion_text(" • привет\r\n") != []
+
+
 def test_validator_finds_blank_and_short_lines():
     assert validate_brf("ABC\r\n\r\nDEF\r\n") != []
     assert validate_brf("DECODED\r\n") != [] or validate_brf("X" * 41 + "\r\n") != []
     assert validate_brf("ПРИВЕТ\r\n") != []
-

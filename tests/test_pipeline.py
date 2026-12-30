@@ -7,7 +7,11 @@ import pytest
 from brf_converter.extractors.dispatch import SUPPORTED_EXTENSIONS
 from brf_converter.models import ConversionError, ConversionOptions
 from brf_converter.pipeline import convert_file, convert_many
-from brf_converter.validator import validate_brf, validate_clean_text
+from brf_converter.validator import (
+    validate_brf,
+    validate_clean_text,
+    validate_emotion_text,
+)
 from tests import factory
 
 
@@ -33,12 +37,14 @@ def test_all_formats_end_to_end(tmp_path, suffix, maker):
     assert result.ok
     assert result.brf_path and result.brf_path.exists()
     assert result.text_path and result.text_path.exists()
+    assert result.emotion_path and result.emotion_path.exists()
     data = result.brf_path.read_bytes()
     assert data
     text = data.decode("ascii")
     assert validate_brf(text) == []
     assert not any(ord(ch) > 127 for ch in text)
     assert validate_clean_text(result.text_path.read_text("utf-8-sig")) == []
+    assert validate_emotion_text(result.emotion_path.read_bytes().decode("utf-8")) == []
     assert result.line_count > 0
     # Source file must stay unchanged.
     assert source.stat().st_size > 0
@@ -108,6 +114,7 @@ def test_footnotes_can_be_disabled(tmp_path):
     clean = result.text_path.read_text("utf-8-sig")
     assert "Текст примечания." not in clean
     assert "[1]" not in clean
+    assert "Текст примечания." not in result.emotion_path.read_text("utf-8")
 
 
 def test_bad_input_errors(tmp_path):
