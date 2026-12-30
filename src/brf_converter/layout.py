@@ -17,53 +17,80 @@ def wrap_brf(
     width: int = 40,
     first_prefix: str = "",
     continuation_prefix: str = "",
+    hyphen_positions: set[int] | None = None,
 ) -> list[str]:
-    """Wrap translated BRF ASCII text without hyphenating ordinary words."""
+    """Wrap translated BRF ASCII text.
+
+    If ``hyphen_positions`` is supplied (cell indices where a new syllable
+    starts), a word that must be split can instead end at a dictionary
+    hyphenation point with a Braille hyphen sign (dots 36).
+    """
 
     if width < 8:
         raise ValueError("width must be at least 8 Braille cells")
     if len(first_prefix) >= width or len(continuation_prefix) >= width:
         raise ValueError("indent must be shorter than line width")
 
-    words = text.split()
+    words = list(re.finditer(r"\S+", text))
     if not words:
         return []
 
     lines: list[str] = []
     prefix = first_prefix
     line = prefix
-    for word in words:
-        # Prefix is already present for this line.  Add a separating cell only
-        # when the line has content beyond its prefix.
-        if len(line) == len(prefix) and not word:
-            continue
-        if not word:
-            continue
-        candidate_len = len(line) + (0 if len(line) == len(prefix) else 1) + len(word)
-        if candidate_len <= width:
-            if len(line) > len(prefix):
-                line += " "
-            line += word
-            continue
+    for match in words:
+        word = match.group(0)
+        word_start = match.start()
+        offset = 0
+        while offset < len(word):
+            remaining = word[offset:]
+            has_content = len(line) > len(prefix)
+            separator = 1 if has_content else 0
+            room = width - len(line) - separator
 
-        # Flush a non-empty line before placing the word on the next one.
-        if len(line) > len(prefix):
+            if len(remaining) <= room:
+                if has_content:
+                    line += " "
+                line += remaining
+                break
+
+            break_at = None
+            if hyphen_positions and room >= 2:
+                limit = word_start + offset + room - 1
+                allowed = [
+                    pos for pos in hyphen_positions
+                    if word_start + offset < pos <= limit < match.end()
+                ]
+                if allowed:
+                    break_at = max(allowed) - (word_start + offset)
+
+            if break_at is not None:
+                if has_content:
+                    line += " "
+                line += remaining[:break_at] + "-"
+                lines.append(line.rstrip())
+                prefix = continuation_prefix
+                line = prefix
+                offset += break_at
+                continue
+
+            # The word does not fit and cannot be hyphenated here.  If the
+            # current line has content, try it on a fresh line first.
+            if has_content:
+                lines.append(line.rstrip())
+                prefix = continuation_prefix
+                line = prefix
+                continue
+
+            # On a fresh line, a word longer than the line has to be split.
+            # There is no useful hyphenation point in the available room.
+            if room <= 0:
+                raise ValueError("indent must be shorter than line width")
+            line += remaining[:room]
             lines.append(line.rstrip())
+            offset += room
             prefix = continuation_prefix
             line = prefix
-
-        remaining = word
-        while len(prefix) + len(remaining) > width:
-            room = width - len(prefix)
-            chunk = remaining[:room]
-            if chunk:
-                lines.append((prefix + chunk).rstrip())
-            remaining = remaining[room:]
-            prefix = continuation_prefix
-            line = prefix
-
-        if remaining:
-            line = prefix + remaining
 
     if len(line) > len(prefix) or (line and line.strip()):
         lines.append(line.rstrip())
@@ -79,11 +106,14 @@ def render_brf(
     blocks: list[Block],
     translated_lines: list[str],
     options: ConversionOptions,
+    hyphen_lines: list[set[int]] | None = None,
 ) -> list[str]:
     """Combine translated blocks into the final no-blank-line BRF layout."""
 
     if len(blocks) != len(translated_lines):
         raise ValueError("blocks and translated lines must have equal length")
+    if hyphen_lines is not None and len(hyphen_lines) != len(blocks):
+        raise ValueError("blocks and hyphen lines must have equal length")
 
     width = options.width
     indent = " " * options.paragraph_indent
@@ -92,9 +122,10 @@ def render_brf(
 
     out: list[str] = []
     previous_was_separator = False
-    for block, translated in zip(blocks, translated_lines):
+    for block_index, (block, translated) in enumerate(zip(blocks, translated_lines)):
         if not translated:
             continue
+        marks = None if block.kind == "heading" or hyphen_lines is None else hyphen_lines[block_index]
 
         if block.kind == "heading" and options.heading_separators:
             should_separate = True
@@ -108,30 +139,36 @@ def render_brf(
             wrapped = wrap_brf(translated, width=width)
         elif block.kind == "paragraph":
             wrapped = wrap_brf(
-                translated, width=width, first_prefix=indent, continuation_prefix=""
+                translated, width=width, first_prefix=indent, continuation_prefix="",
+                hyphen_positions=marks,
             )
         elif block.kind == "quote":
             wrapped = wrap_brf(
-                translated, width=width, first_prefix=indent, continuation_prefix=indent
+                translated, width=width, first_prefix=indent, continuation_prefix=indent,
+                hyphen_positions=marks,
             )
         elif block.kind == "list_item":
             wrapped = wrap_brf(
-                translated, width=width, first_prefix=indent, continuation_prefix=indent
+                translated, width=width, first_prefix=indent, continuation_prefix=indent,
+                hyphen_positions=marks,
             )
         elif block.kind == "verse":
             wrapped = wrap_brf(
-                translated, width=width, first_prefix=indent, continuation_prefix="    "
+                translated, width=width, first_prefix=indent, continuation_prefix="    ",
+                hyphen_positions=marks,
             )
         elif block.kind == "footnote":
             wrapped = wrap_brf(
-                translated, width=width, first_prefix="", continuation_prefix=indent
+                translated, width=width, first_prefix="", continuation_prefix=indent,
+                hyphen_positions=marks,
             )
         elif block.kind == "table_row":
             wrapped = wrap_brf(
-                translated, width=width, first_prefix=indent, continuation_prefix=indent
+                translated, width=width, first_prefix=indent, continuation_prefix=indent,
+                hyphen_positions=marks,
             )
         else:
-            wrapped = wrap_brf(translated, width=width)
+            wrapped = wrap_brf(translated, width=width, hyphen_positions=marks)
 
         out.extend(wrapped)
         if wrapped:

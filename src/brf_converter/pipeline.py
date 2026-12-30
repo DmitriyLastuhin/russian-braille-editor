@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .braille import BrailleEngineError, translate_lines
 from .extractors.dispatch import extract_document
+from .hyphenation import hyphen_positions
 from .layout import render_brf, render_clean_text, render_emotion_text
 from .models import (
     Block,
@@ -135,7 +136,15 @@ def convert_file(
         raise ConversionError(str(exc)) from exc
     warnings.extend(messages)
 
-    lines = render_brf(blocks, translated, opts)
+    hyphen_lines = None
+    if opts.hyphenate:
+        hyphen_lines, hyphen_messages = hyphen_positions(
+            [block.text for block in blocks],
+            translated,
+            capital_mode=opts.capital_mode,
+        )
+        warnings.extend(hyphen_messages)
+    lines = render_brf(blocks, translated, opts, hyphen_lines)
     if not lines:
         raise ConversionError("после вёрстки не осталось строк")
     content = "\r\n".join(lines) + "\r\n"

@@ -10,6 +10,7 @@ from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
 from .models import ConversionOptions, ConversionResult
 from .paths import app_icon_path, resource_root
 from .pipeline import convert_many
+from .preferences import load_settings, save_settings
 
 
 def _make_wildcard() -> str:
@@ -66,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception:
                     pass
             self._build()
+            self._load_ui_settings()
             self._build_menu()
             self._bind()
             self._apply_idle_state()
@@ -168,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
                 params_parent, label="Сохранять &сноски и примечания"
             )
             self.footnotes_check.SetValue(True)
+            self.hyphenation_check = wx.CheckBox(
+                params_parent, label="&Переносить длинные слова по слогам"
+            )
+            self.hyphenation_check.SetValue(True)
             self.clean_text_check = wx.CheckBox(
                 params_parent, label="Сохранять очищенный &текст TXT"
             )
@@ -184,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.separators_check,
                 self.all_separators_check,
                 self.footnotes_check,
+                self.hyphenation_check,
                 self.clean_text_check,
                 self.emotion_text_check,
                 self.overwrite_check,
@@ -224,6 +231,59 @@ def main(argv: list[str] | None = None) -> int:
 
             panel.SetSizer(root)
             self.panel = panel
+
+        def _load_ui_settings(self) -> None:
+            data = load_settings()
+            if not data:
+                return
+            for widget, key, low, high in (
+                (self.width_spin, "width", 10, 80),
+                (self.indent_spin, "indent", 0, 12),
+            ):
+                try:
+                    value = max(low, min(high, int(data.get(key))))
+                except (TypeError, ValueError):
+                    continue
+                widget.SetValue(value)
+            for key, widget in (
+                ("heading_separators", self.separators_check),
+                ("all_heading_separators", self.all_separators_check),
+                ("include_footnotes", self.footnotes_check),
+                ("hyphenate", self.hyphenation_check),
+                ("output_clean_text", self.clean_text_check),
+                ("output_emotion_text", self.emotion_text_check),
+                ("overwrite", self.overwrite_check),
+            ):
+                if key in data:
+                    widget.SetValue(bool(data[key]))
+            if "capital_mode" in data:
+                self.caps_radio.SetSelection(1 if data["capital_mode"] == "detailed" else 0)
+            output_dir = data.get("output_dir")
+            if isinstance(output_dir, str) and output_dir.strip():
+                try:
+                    self._out_dir = Path(output_dir).expanduser()
+                    self.output_ctrl.SetValue(str(self._out_dir))
+                except (OSError, ValueError):
+                    pass
+
+        def _save_ui_settings(self) -> None:
+            data = {
+                "width": self.width_spin.GetValue(),
+                "indent": self.indent_spin.GetValue(),
+                "capital_mode": "detailed" if self.caps_radio.GetSelection() == 1 else "literary",
+                "heading_separators": self.separators_check.GetValue(),
+                "all_heading_separators": self.all_separators_check.GetValue(),
+                "include_footnotes": self.footnotes_check.GetValue(),
+                "hyphenate": self.hyphenation_check.GetValue(),
+                "output_clean_text": self.clean_text_check.GetValue(),
+                "output_emotion_text": self.emotion_text_check.GetValue(),
+                "overwrite": self.overwrite_check.GetValue(),
+                "output_dir": self.output_ctrl.GetValue().strip(),
+            }
+            try:
+                save_settings(data)
+            except OSError:
+                pass
 
         def _build_menu(self) -> None:
             menu_bar = wx.MenuBar()
@@ -287,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.add_files_btn, self.add_folder_btn, self.clear_btn,
                 self.choose_output_btn, self.output_ctrl, self.width_spin,
                 self.indent_spin, self.caps_radio, self.separators_check,
-                self.all_separators_check, self.footnotes_check, self.clean_text_check,
+                self.all_separators_check, self.footnotes_check, self.hyphenation_check, self.clean_text_check,
                 self.emotion_text_check,
                 self.overwrite_check,
             ):
@@ -453,6 +513,7 @@ def main(argv: list[str] | None = None) -> int:
                 output_clean_text=self.clean_text_check.GetValue(),
                 output_emotion_text=self.emotion_text_check.GetValue(),
                 include_footnotes=self.footnotes_check.GetValue(),
+                hyphenate=self.hyphenation_check.GetValue(),
                 overwrite=self.overwrite_check.GetValue(),
             )
 
@@ -556,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
             if not cancelled and processed:
                 self.gauge.SetValue(self.gauge.GetRange())
             self._apply_idle_state()
+            self._save_ui_settings()
             if processed:
                 wx.MessageBox(
                     summary + "\n\nПодробности — в журнале сообщений.",
@@ -590,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
                 if answer != wx.YES:
                     return
                 self.cancel_event.set()
+            self._save_ui_settings()
             self.Destroy()
 
     class ConverterApp(wx.App):

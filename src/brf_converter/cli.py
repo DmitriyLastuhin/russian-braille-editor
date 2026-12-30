@@ -62,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--no-footnotes", action="store_true")
+    p.add_argument(
+        "--no-hyphenation", action="store_true",
+        help="не переносить слова по словарю (разрывать только по границе строки)",
+    )
     p.add_argument("--version", action="version", version="%(prog)s " + __version__)
     return p
 
@@ -88,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         output_clean_text=not args.no_text,
         output_emotion_text=not args.no_emotion_text,
         include_footnotes=not args.no_footnotes,
+        hyphenate=not args.no_hyphenation,
         overwrite=args.overwrite,
     )
 

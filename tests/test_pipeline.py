@@ -73,6 +73,25 @@ def test_detailed_mode_adds_capital_signs(tmp_path):
     assert "^" in detailed.brf_path.read_text("ascii")
 
 
+def test_hyphenation_is_on_by_default_and_can_be_disabled(tmp_path):
+    source = tmp_path / "long-word.txt"
+    source.write_text("Рентгеноэлектрокардиографический\n", encoding="utf-8-sig")
+    with_hyphenation = convert_file(
+        source, tmp_path / "a", options=ConversionOptions(width=30)
+    )
+    without = convert_file(
+        source,
+        tmp_path / "b",
+        options=ConversionOptions(width=30, hyphenate=False),
+    )
+    assert with_hyphenation.ok and without.ok
+    hyphen_text = with_hyphenation.brf_path.read_text("ascii")
+    plain_text = without.brf_path.read_text("ascii")
+    assert "-" in hyphen_text
+    assert "-" not in plain_text
+    assert hyphen_text != plain_text
+
+
 def test_width_and_indent_options(tmp_path):
     source = factory.make_txt(tmp_path / "book.txt")
     result = convert_file(

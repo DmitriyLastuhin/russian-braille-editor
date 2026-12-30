@@ -31,6 +31,7 @@ class ConversionOptions:
     output_clean_text: bool = True
     output_emotion_text: bool = True
     include_footnotes: bool = True
+    hyphenate: bool = True
     overwrite: bool = False
 
 

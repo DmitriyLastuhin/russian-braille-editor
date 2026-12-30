@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from brf_converter.braille import translate_lines, translate_text
+from brf_converter.hyphenation import hyphen_positions
 from brf_converter.layout import render_brf, render_emotion_text, wrap_brf
 from brf_converter.models import Block, ConversionOptions
 from brf_converter.normalize import normalize_inline
@@ -66,6 +67,26 @@ def test_wrap_splits_only_overlong_words():
     assert len(lines) == 3
     assert "".join(lines) == word
     assert all(1 <= len(line) <= 40 for line in lines)
+
+
+def test_wrap_uses_hyphenation_points():
+    text = "ABCDEFGHIJ"
+    lines = wrap_brf(text, width=8, first_prefix="", hyphen_positions={5})
+    assert lines == ["ABCDE-", "FGHIJ"]
+    assert all(len(line) <= 8 for line in lines)
+
+
+def test_liblouis_finds_russian_hyphenation_points():
+    source = ["Рентгеноэлектрокардиографический"]
+    translated, messages = translate_lines(source)
+    marks, hyphen_messages = hyphen_positions(source, translated)
+    assert messages == []
+    assert hyphen_messages == []
+    assert len(marks) == 1
+    assert any(0 < position < len(translated[0]) for position in marks[0])
+    lines = wrap_brf(translated[0], width=30, hyphen_positions=marks[0])
+    assert any(line.endswith("-") for line in lines)
+    assert all(len(line) <= 30 for line in lines)
 
 
 def test_render_brf_has_no_blank_lines():
