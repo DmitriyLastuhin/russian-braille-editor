@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from emotion_converter.extractors.dispatch import SUPPORTED_EXTENSIONS
+from emotion_converter.models import ConversionError, ConversionOptions
+from emotion_converter.pipeline import convert_file, convert_many
+from emotion_converter.validator import validate_brf, validate_clean_text
+from tests import factory
+
+
+MAKERS = {
+    ".txt": factory.make_txt,
+    ".docx": factory.make_docx,
+    ".pdf": factory.make_pdf,
+    ".html": factory.make_html,
+    ".md": factory.make_md,
+    ".epub": factory.make_epub,
+    ".fb2": factory.make_fb2,
+    ".odt": factory.make_odt,
+    ".xlsx": factory.make_xlsx,
+    ".pptx": factory.make_pptx,
+    ".rtf": factory.make_legacy_rtf,
+}
+
+
+@pytest.mark.parametrize("suffix,maker", list(MAKERS.items()))
+def test_all_formats_end_to_end(tmp_path, suffix, maker):
+    source = maker(tmp_path / ("входной" + suffix))
+    result = convert_file(source, tmp_path / "out")
+    assert result.ok
+    assert result.brf_path and result.brf_path.exists()
+    assert result.text_path and result.text_path.exists()
+    data = result.brf_path.read_bytes()
+    assert data
+    text = data.decode("ascii")
+    assert validate_brf(text) == []
+    assert not any(ord(ch) > 127 for ch in text)
+    assert validate_clean_text(result.text_path.read_text("utf-8-sig")) == []
+    assert result.line_count > 0
+    # Source file must stay unchanged.
+    assert source.stat().st_size > 0
+
+
+def test_no_blank_lines_and_exact_line_width(tmp_path):
+    source = factory.make_docx(tmp_path / "book.docx")
+    result = convert_file(source, tmp_path / "out")
+    text = result.brf_path.read_bytes().decode("ascii")
+    assert text.endswith("\r\n")
+    lines = text.split("\r\n")[:-1]
+    assert lines and all(line for line in lines)
+    assert all(len(line) <= 40 for line in lines)
+    assert not any(line.strip() == "" for line in lines)
+
+
+def test_detailed_mode_adds_capital_signs(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    default = convert_file(source, tmp_path / "a")
+    detailed = convert_file(
+        source,
+        tmp_path / "b",
+        options=ConversionOptions(capital_mode="detailed"),
+    )
+    assert default.brf_path.read_text("ascii") != detailed.brf_path.read_text("ascii")
+    assert "^" in detailed.brf_path.read_text("ascii")
+
+
+def test_width_and_indent_options(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    result = convert_file(
+        source,
+        tmp_path / "out",
+        options=ConversionOptions(width=32, paragraph_indent=0, heading_separators=False),
+    )
+    lines = result.brf_path.read_text("ascii").splitlines()
+    assert max(map(len, lines)) <= 32
+    assert not lines[0].startswith("  ")
+    assert "-" * 32 not in lines
+
+
+def test_second_conversion_gets_unique_name(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    first = convert_file(source, tmp_path / "out")
+    second = convert_file(source, tmp_path / "out")
+    assert first.brf_path != second.brf_path
+    assert second.brf_path.exists()
+    assert first.brf_path.exists()
+
+
+def test_overwrite_uses_same_name(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    first = convert_file(source, tmp_path / "out")
+    second = convert_file(
+        source, tmp_path / "out", options=ConversionOptions(overwrite=True)
+    )
+    assert first.brf_path == second.brf_path
+
+
+def test_footnotes_can_be_disabled(tmp_path):
+    source = factory.make_odt(tmp_path / "book.odt")
+    result = convert_file(
+        source,
+        tmp_path / "out",
+        options=ConversionOptions(include_footnotes=False),
+    )
+    clean = result.text_path.read_text("utf-8-sig")
+    assert "Текст примечания." not in clean
+    assert "[1]" not in clean
+
+
+def test_bad_input_errors(tmp_path):
+    with pytest.raises(ConversionError):
+        convert_file(tmp_path / "missing.docx", tmp_path / "out")
+    bad = tmp_path / "bad.txt"
+    bad.write_bytes(b"")
+    with pytest.raises(ConversionError):
+        convert_file(bad, tmp_path / "out")
+
+
+def test_many_collects_errors_and_successes(tmp_path):
+    good = factory.make_txt(tmp_path / "good.txt")
+    bad = tmp_path / "bad.xyz"
+    bad.write_text("неизвестный формат", encoding="utf-8")
+    results = convert_many([good, bad], tmp_path / "out")
+    assert len(results) == 2
+    assert results[0].ok and not results[1].ok
+
+
+def test_legacy_doc_end_to_end(tmp_path):
+    fixture = Path(__file__).parent / "fixtures" / "legacy_sample.doc"
+    result = convert_file(fixture, tmp_path / "out")
+    assert result.ok
+    assert result.brf_path and result.brf_path.exists()
+    assert validate_brf(result.brf_path.read_text("ascii")) == []

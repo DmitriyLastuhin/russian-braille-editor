@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import __version__
+from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
+from .models import ConversionError, ConversionOptions
+from .pipeline import convert_many
+
+
+def _configure_console() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
+def _expand_inputs(inputs: list[str]) -> list[Path]:
+    result: list[Path] = []
+    for raw in inputs:
+        path = Path(raw).expanduser()
+        if path.is_dir():
+            for child in sorted(path.rglob("*")):
+                if child.is_file():
+                    try:
+                        detect_format(child)
+                    except Exception:
+                        continue
+                    result.append(child)
+        else:
+            result.append(path)
+    return result
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="emotion-convert",
+        description="Преобразование документов в BRF для дисплея Braille eMotion 40.",
+    )
+    p.add_argument("inputs", nargs="+", help="файлы или папки с документами")
+    p.add_argument("-o", "--output-dir", help="папка для результатов")
+    p.add_argument("--width", type=int, default=40, help="ширина строки BRF (по умолчанию 40)")
+    p.add_argument(
+        "--capital-mode",
+        choices=["literary", "detailed"],
+        default="literary",
+        help="literary — без признака заглавных; detailed — с признаком заглавных",
+    )
+    p.add_argument("--indent", type=int, default=2, help="абзацный отступ в ячейках")
+    p.add_argument("--no-heading-separators", action="store_true")
+    p.add_argument("--all-heading-separators", action="store_true")
+    p.add_argument("--no-text", action="store_true", help="не сохранять очищенный TXT")
+    p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--no-footnotes", action="store_true")
+    p.add_argument("--version", action="version", version="%(prog)s " + __version__)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    _configure_console()
+    args = build_parser().parse_args(argv)
+    if not 10 <= args.width <= 80:
+        print("Ошибка: ширина должна быть от 10 до 80 ячеек", file=sys.stderr)
+        return 2
+    if not 0 <= args.indent <= 12:
+        print("Ошибка: отступ должен быть от 0 до 12 ячеек", file=sys.stderr)
+        return 2
+    paths = _expand_inputs(args.inputs)
+    if not paths:
+        print("Не найдено входных файлов.", file=sys.stderr)
+        return 2
+    opts = ConversionOptions(
+        width=args.width,
+        capital_mode=args.capital_mode,
+        paragraph_indent=args.indent,
+        heading_separators=not args.no_heading_separators,
+        top_level_only_separators=not args.all_heading_separators,
+        output_clean_text=not args.no_text,
+        include_footnotes=not args.no_footnotes,
+        overwrite=args.overwrite,
+    )
+
+    def progress(index: int, total: int, result) -> None:
+        prefix = f"[{index}/{total}]"
+        if result.ok:
+            print(f"{prefix} OK: {result.input_path.name} -> {result.brf_path}")
+            for warning in result.warnings:
+                print(f"    предупреждение: {warning}")
+        else:
+            print(f"{prefix} ОШИБКА: {result.input_path.name}: {result.message}", file=sys.stderr)
+
+    results = convert_many(paths, args.output_dir, options=opts, progress=progress)
+    failed = sum(1 for result in results if not result.ok)
+    print(f"\nГотово: {len(results) - failed} из {len(results)}; ошибок: {failed}.")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+

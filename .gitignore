@@ -1,0 +1,13 @@
+.venv/
+.tmp/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+tests/generated/
+tests/samples/out/
+*.egg-info/
+betas/
+tools/*.zip
+pytest-of-*/

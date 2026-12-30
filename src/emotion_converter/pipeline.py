@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import threading
+import re
+from dataclasses import replace
+from pathlib import Path
+
+from .braille import BrailleEngineError, translate_lines
+from .extractors.dispatch import extract_document
+from .layout import render_brf, render_clean_text
+from .models import (
+    Block,
+    ConversionError,
+    ConversionOptions,
+    ConversionResult,
+)
+from .normalize import normalize_inline
+from .validator import validate_brf, validate_clean_text
+
+
+_KINDS = {
+    "paragraph", "heading", "list_item", "quote", "verse", "footnote",
+    "table_row",
+}
+
+
+def _normalize_blocks(blocks: list[Block], warnings: list[str]) -> list[Block]:
+    result: list[Block] = []
+    for block in blocks:
+        text, w = normalize_inline(block.text)
+        warnings.extend(w)
+        if not text:
+            continue
+        kind = block.kind if block.kind in _KINDS else "paragraph"
+        level = block.level if kind == "heading" else block.level
+        if kind == "heading":
+            level = max(1, min(6, level or 1))
+        result.append(Block(kind=kind, text=text, level=level))
+    return result
+
+
+def _without_footnotes(blocks: list[Block]) -> list[Block]:
+    had_footnotes = any(block.kind == "footnote" for block in blocks)
+    result: list[Block] = []
+    for i, block in enumerate(blocks):
+        if block.kind == "footnote":
+            continue
+        if block.kind == "heading" and block.text.strip().casefold() in {
+            "примечания", "сноски", "комментарии",
+        }:
+            # Remove generated notes headings only when there are no remaining
+            # footnote blocks after them.
+            if not any(b.kind == "footnote" for b in blocks[i:]):
+                continue
+        if had_footnotes:
+            block = Block(
+                kind=block.kind,
+                text=re.sub(r"\[\d{1,4}\]", "", block.text),
+                level=block.level,
+            )
+        if block.text.strip():
+            result.append(block)
+    return result
+
+
+def _candidate_paths(input_path: Path, output_dir: Path) -> tuple[Path, Path]:
+    stem = input_path.stem
+    return output_dir / f"{stem}-braille.brf", output_dir / f"{stem}-text.txt"
+
+
+def _unique_pair(input_path: Path, output_dir: Path) -> tuple[Path, Path]:
+    brf, txt = _candidate_paths(input_path, output_dir)
+    if not brf.exists() and not txt.exists():
+        return brf, txt
+    for n in range(2, 10000):
+        b = brf.with_name(f"{brf.stem} ({n}){brf.suffix}")
+        t = txt.with_name(f"{txt.stem} ({n}){txt.suffix}")
+        if not b.exists() and not t.exists():
+            return b, t
+    raise ConversionError("не удалось подобрать свободное имя для результата")
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def convert_file(
+    input_path: str | Path,
+    output_dir: str | Path | None = None,
+    *,
+    options: ConversionOptions | None = None,
+) -> ConversionResult:
+    """Convert one document and return a result.
+
+    All original files are opened read-only.  Errors are reported through
+    ConversionError to the CLI/GUI layer.
+    """
+
+    opts = options or ConversionOptions()
+    src = Path(input_path).expanduser().resolve()
+    if not src.is_file():
+        raise ConversionError(f"файл не найден: {src}")
+    out_dir = Path(output_dir).expanduser().resolve() if output_dir else src.parent / "emotion-output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        extraction = extract_document(src)
+    except ConversionError:
+        raise
+    except ValueError as exc:
+        raise ConversionError(str(exc)) from exc
+    except Exception as exc:
+        raise ConversionError(f"ошибка чтения {src.name}: {exc}") from exc
+
+    warnings = list(extraction.warnings)
+    blocks = _normalize_blocks(extraction.blocks, warnings)
+    if not opts.include_footnotes:
+        blocks = _without_footnotes(blocks)
+    if not blocks:
+        raise ConversionError("в документе не найден текст для преобразования")
+
+    try:
+        translated, messages = translate_lines(
+            [b.text for b in blocks], capital_mode=opts.capital_mode
+        )
+    except (BrailleEngineError, ValueError) as exc:
+        raise ConversionError(str(exc)) from exc
+    warnings.extend(messages)
+
+    lines = render_brf(blocks, translated, opts)
+    if not lines:
+        raise ConversionError("после вёрстки не осталось строк")
+    content = "\r\n".join(lines) + "\r\n"
+    problems = validate_brf(content, width=opts.width)
+    if problems:
+        raise ConversionError("BRF не прошёл проверку: " + "; ".join(problems))
+
+    if opts.overwrite:
+        brf_path, text_path = _candidate_paths(src, out_dir)
+    else:
+        brf_path, text_path = _unique_pair(src, out_dir)
+
+    _write_atomic(brf_path, content.encode("ascii"))
+    result = ConversionResult(
+        input_path=src,
+        ok=True,
+        brf_path=brf_path,
+        warnings=_dedupe(warnings),
+        block_count=len(blocks),
+        line_count=len(lines),
+        output_bytes=len(content.encode("ascii")),
+    )
+
+    if opts.output_clean_text:
+        clean = render_clean_text(blocks)
+        if validate_clean_text(clean):
+            warnings.extend(validate_clean_text(clean))
+        else:
+            _write_atomic(text_path, clean.encode("utf-8-sig"))
+            result.text_path = text_path
+
+    result.message = f"готово: {len(lines)} строк BRF, {len(blocks)} блоков"
+    if warnings:
+        result.message += f", предупреждений: {len(result.warnings)}"
+    return result
+
+
+def _dedupe(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def convert_many(
+    paths: list[str | Path],
+    output_dir: str | Path | None = None,
+    *,
+    options: ConversionOptions | None = None,
+    cancel_event: threading.Event | None = None,
+    progress=None,
+) -> list[ConversionResult]:
+    results: list[ConversionResult] = []
+    for index, path in enumerate(paths, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        try:
+            result = convert_file(path, output_dir, options=options)
+        except ConversionError as exc:
+            result = ConversionResult(input_path=Path(path), ok=False, message=str(exc))
+        results.append(result)
+        if progress is not None:
+            progress(index, len(paths), result)
+    return results

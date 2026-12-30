@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+
+def validate_brf(content: str, *, width: int = 40) -> list[str]:
+    """Validate the final six-dot BRF text.
+
+    Returns a list of problems; an empty list means the basic invariants hold.
+    """
+
+    problems: list[str] = []
+    if not content:
+        return ["пустой BRF-файл"]
+    if any(ord(ch) > 127 for ch in content):
+        problems.append("в BRF есть символы вне ASCII")
+    if any(ord(ch) < 32 and ch not in "\r\n" for ch in content):
+        problems.append("в BRF есть недопустимые управляющие символы")
+    if "\f" in content:
+        problems.append("в BRF найден разрыв страницы (form feed)")
+
+    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if not lines:
+        problems.append("в BRF нет строк")
+    empty = [i + 1 for i, line in enumerate(lines) if line == ""]
+    if empty:
+        problems.append("пустые строки в BRF: " + ", ".join(map(str, empty[:10])))
+    long_lines = [i + 1 for i, line in enumerate(lines) if len(line) > width]
+    if long_lines:
+        problems.append(
+            f"строки длиннее {width} ячеек: " + ", ".join(map(str, long_lines[:10]))
+        )
+    for i, line in enumerate(lines, 1):
+        if line and line.rstrip() != line:
+            problems.append(f"строка {i} заканчивается пробелами")
+            break
+        if line and not line.strip():
+            problems.append(f"строка {i} состоит только из пробелов")
+            break
+    return problems
+
+
+def validate_clean_text(content: str) -> list[str]:
+    problems: list[str] = []
+    if not content.strip():
+        problems.append("пустой очищенный текст")
+    lines = content.splitlines()
+    if any(not line.strip() for line in lines):
+        problems.append("в очищенном тексте есть пустые строки")
+    if "\ufffd" in content:
+        problems.append("в очищенном тексте есть символ-заменитель U+FFFD")
+    return problems
+

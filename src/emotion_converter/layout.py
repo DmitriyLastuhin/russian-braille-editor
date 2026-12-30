@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+from .models import Block, ConversionOptions
+
+
+def _hard_split(word: str, available: int) -> list[str]:
+    if available <= 0:
+        raise ValueError("available width must be positive")
+    return [word[i : i + available] for i in range(0, len(word), available)]
+
+
+def wrap_brf(
+    text: str,
+    *,
+    width: int = 40,
+    first_prefix: str = "",
+    continuation_prefix: str = "",
+) -> list[str]:
+    """Wrap translated BRF ASCII text without hyphenating ordinary words."""
+
+    if width < 8:
+        raise ValueError("width must be at least 8 Braille cells")
+    if len(first_prefix) >= width or len(continuation_prefix) >= width:
+        raise ValueError("indent must be shorter than line width")
+
+    words = text.split()
+    if not words:
+        return []
+
+    lines: list[str] = []
+    prefix = first_prefix
+    line = prefix
+    for word in words:
+        # Prefix is already present for this line.  Add a separating cell only
+        # when the line has content beyond its prefix.
+        if len(line) == len(prefix) and not word:
+            continue
+        if not word:
+            continue
+        candidate_len = len(line) + (0 if len(line) == len(prefix) else 1) + len(word)
+        if candidate_len <= width:
+            if len(line) > len(prefix):
+                line += " "
+            line += word
+            continue
+
+        # Flush a non-empty line before placing the word on the next one.
+        if len(line) > len(prefix):
+            lines.append(line.rstrip())
+            prefix = continuation_prefix
+            line = prefix
+
+        remaining = word
+        while len(prefix) + len(remaining) > width:
+            room = width - len(prefix)
+            chunk = remaining[:room]
+            if chunk:
+                lines.append((prefix + chunk).rstrip())
+            remaining = remaining[room:]
+            prefix = continuation_prefix
+            line = prefix
+
+        if remaining:
+            line = prefix + remaining
+
+    if len(line) > len(prefix) or (line and line.strip()):
+        lines.append(line.rstrip())
+
+    # No accidental empty lines, no overlong lines.  This is deliberately an
+    # assertion: the formatter is not allowed to silently emit a broken BRF.
+    assert all(lines)
+    assert all(len(line) <= width for line in lines)
+    return lines
+
+
+def render_brf(
+    blocks: list[Block],
+    translated_lines: list[str],
+    options: ConversionOptions,
+) -> list[str]:
+    """Combine translated blocks into the final no-blank-line BRF layout."""
+
+    if len(blocks) != len(translated_lines):
+        raise ValueError("blocks and translated lines must have equal length")
+
+    width = options.width
+    indent = " " * options.paragraph_indent
+    heading_levels = [b.level for b in blocks if b.kind == "heading" and b.text]
+    min_heading_level = min(heading_levels) if heading_levels else None
+
+    out: list[str] = []
+    previous_was_separator = False
+    for block, translated in zip(blocks, translated_lines):
+        if not translated:
+            continue
+
+        if block.kind == "heading" and options.heading_separators:
+            should_separate = True
+            if options.top_level_only_separators and min_heading_level is not None:
+                should_separate = block.level == min_heading_level
+            if should_separate and not previous_was_separator:
+                out.append("-" * width)
+                previous_was_separator = True
+
+        if block.kind == "heading":
+            wrapped = wrap_brf(translated, width=width)
+        elif block.kind == "paragraph":
+            wrapped = wrap_brf(
+                translated, width=width, first_prefix=indent, continuation_prefix=""
+            )
+        elif block.kind == "quote":
+            wrapped = wrap_brf(
+                translated, width=width, first_prefix=indent, continuation_prefix=indent
+            )
+        elif block.kind == "list_item":
+            wrapped = wrap_brf(
+                translated, width=width, first_prefix=indent, continuation_prefix=indent
+            )
+        elif block.kind == "verse":
+            wrapped = wrap_brf(
+                translated, width=width, first_prefix=indent, continuation_prefix="    "
+            )
+        elif block.kind == "footnote":
+            wrapped = wrap_brf(
+                translated, width=width, first_prefix="", continuation_prefix=indent
+            )
+        elif block.kind == "table_row":
+            wrapped = wrap_brf(
+                translated, width=width, first_prefix=indent, continuation_prefix=indent
+            )
+        else:
+            wrapped = wrap_brf(translated, width=width)
+
+        out.extend(wrapped)
+        if wrapped:
+            previous_was_separator = False
+
+    return out
+
+
+def render_clean_text(blocks: list[Block]) -> str:
+    """Plain UTF-8 companion text: one logical block per line, no blanks."""
+
+    lines = [block.text.strip() for block in blocks if block.text.strip()]
+    return "\n".join(lines) + ("\n" if lines else "")

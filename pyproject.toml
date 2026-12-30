@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "braille-emotion-converter"
+version = "0.1.0"
+description = "Конвертор документов в BRF для тактильного дисплея Braille eMotion 40"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PyMuPDF>=1.26,<2",
+    "python-docx>=1.2",
+    "python-pptx>=1.0",
+    "openpyxl>=3.1",
+    "lxml>=6.0",
+    "beautifulsoup4>=4.15",
+    "ebooklib>=0.18",
+    "striprtf>=0.0.26",
+    "charset-normalizer>=3.5",
+    "markdown-it-py>=4.0",
+    "wxPython>=4.4",
+    "office-oxide>=0.1.17",
+]
+
+[project.scripts]
+emotion-convert = "emotion_converter.cli:main"
+emotion-convert-gui = "emotion_converter.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
