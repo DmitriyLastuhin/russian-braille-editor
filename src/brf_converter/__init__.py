@@ -5,4 +5,4 @@ Russian literary Braille and a layout suitable for Braille displays which read
 the standard BRF format.
 """
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"

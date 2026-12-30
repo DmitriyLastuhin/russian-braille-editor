@@ -75,6 +75,8 @@ def validate_emotion_text(content: str) -> list[str]:
         problems.append("в тексте для eMotion остался маркер списка •")
     if "\ufffd" in content:
         problems.append("в тексте для eMotion есть символ-заменитель U+FFFD")
-    if re.search(r"(?<!\d),[ \t]+|,[ \t]+(?!\d)", content):
-        problems.append("в тексте для eMotion есть лишний пробел после запятой")
+    if re.search(r",[ \t]+", content):
+        problems.append("в тексте для eMotion есть пробел после запятой")
+    if re.search(r";[ \t]+", content):
+        problems.append("в тексте для eMotion есть пробел после точки с запятой")
     return problems

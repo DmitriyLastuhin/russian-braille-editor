@@ -178,13 +178,16 @@ def render_emotion_text(blocks: list[Block], options: ConversionOptions) -> str:
         # Plain-text importers also represent bullet lines as ordinary
         # paragraphs, so remove a leading bullet glyph regardless of block kind.
         text = _BULLET_PREFIX_RE.sub("", text).strip()
-        # A comma must normally be adjacent to the following word in the source
-        # text, otherwise the eMotion text translator shows an unwanted blank
-        # cell.  There is one essential exception: a comma between two numbers.
-        # That is a list separator, not a decimal comma.  Keeping its following
-        # space lets eMotion emit a new digit sign for the next number; without
-        # the space "2, 3, 4" would be translated as one numeric string.
-        text = re.sub(r"(?<!\d),[ \t]+|,[ \t]+(?!\d)", ",", text)
+        # In Braille, commas and semicolons never have a following blank cell.
+        # For a number list, however, eMotion needs a non-printing boundary to
+        # end the numeric mode, emit dot 6 before the separator and start a new
+        # digit sign for the next number.  A word joiner does this without
+        # producing the unwanted blank cell that a regular space produces.
+        text = re.sub(r"(?<=\d),[ \t]+(?=\d)", ",\u2060", text)
+        text = re.sub(r"(?<=\d);[ \t]+(?=\d)", ";\u2060", text)
+        # All other spaces after commas and semicolons are simply omitted.
+        text = re.sub(r",[ \t]+", ",", text)
+        text = re.sub(r";[ \t]+", ";", text)
         if options.capital_mode == "literary":
             text = text.lower()
         if block.kind == "heading":
