@@ -79,4 +79,6 @@ def validate_emotion_text(content: str) -> list[str]:
         problems.append("в тексте для eMotion есть пробел после запятой")
     if re.search(r";[ \t]+", content):
         problems.append("в тексте для eMotion есть пробел после точки с запятой")
+    if re.search(r"[№§][ \t]+", content):
+        problems.append("в тексте для eMotion есть пробел после знака номера или параграфа")
     return problems

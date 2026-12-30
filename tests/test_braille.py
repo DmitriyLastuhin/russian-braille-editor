@@ -138,6 +138,7 @@ def test_emotion_text_uses_word_joiner_between_numbers():
         Block("paragraph", "Дроби: 2,3; 4,5; 6,7."),
         Block("paragraph", "В 2026, конечно, всё верно."),
         Block("paragraph", "Слова: один; два; три."),
+        Block("paragraph", "Номер: № 15. Параграф: § 5."),
     ]
     text = render_emotion_text(blocks, ConversionOptions())
     assert text == (
@@ -146,6 +147,7 @@ def test_emotion_text_uses_word_joiner_between_numbers():
         " дроби: 2,3;\u20604,5;\u20606,7.\r\n"
         " в 2026,конечно,всё верно.\r\n"
         " слова: один;два;три.\r\n"
+        " номер: №15. параграф: §5.\r\n"
     )
     assert validate_emotion_text(text) == []
 

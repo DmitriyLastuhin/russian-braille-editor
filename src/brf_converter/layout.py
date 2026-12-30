@@ -183,6 +183,10 @@ def render_emotion_text(blocks: list[Block], options: ConversionOptions) -> str:
         # end the numeric mode, emit dot 6 before the separator and start a new
         # digit sign for the next number.  A word joiner does this without
         # producing the unwanted blank cell that a regular space produces.
+        # GOST 6.5.2: the number and paragraph signs stand directly before
+        # the digit sign, without a space.  Print typography usually puts a
+        # space after № or §, and eMotion keeps it unless we remove it here.
+        text = re.sub(r"([№§])[ \t]+(?=[№§\d])", r"\1", text)
         text = re.sub(r"(?<=\d),[ \t]+(?=\d)", ",\u2060", text)
         text = re.sub(r"(?<=\d);[ \t]+(?=\d)", ";\u2060", text)
         # All other spaces after commas and semicolons are simply omitted.
