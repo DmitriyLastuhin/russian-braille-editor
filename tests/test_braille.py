@@ -172,6 +172,14 @@ def test_emotion_text_validator_catches_problems():
     assert validate_emotion_text(" • привет\r\n") != []
 
 
+def test_emotion_text_keeps_space_after_number_sign_before_a_word():
+    blocks = [Block("paragraph", "№ goddamit web server now you’ll die!")]
+    text = render_emotion_text(blocks, ConversionOptions())
+    assert "№ goddamit" in text
+    assert validate_emotion_text(text) == []
+    assert validate_emotion_text("№ 15\r\n") != []
+
+
 def test_emotion_text_removes_embedded_bullets():
     blocks = [Block("paragraph", "начало • середина • конец")]
     text = render_emotion_text(blocks, ConversionOptions())
