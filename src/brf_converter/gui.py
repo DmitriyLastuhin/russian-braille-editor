@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 from pathlib import Path
 
 from . import __version__
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
-from .models import ConversionOptions, ConversionResult
+from .models import Block, ConversionError, ConversionOptions, ConversionResult
 from .paths import app_icon_path, resource_root
-from .pipeline import convert_many
+from .pipeline import convert_many, prepare_blocks
 from .preferences import load_settings, save_settings
+from .proofread import Issue, check_blocks
 
 
 def _make_wildcard() -> str:
@@ -47,6 +49,412 @@ def main(argv: list[str] | None = None) -> int:
 
     args = list(sys.argv[1:] if argv is None else argv)
 
+    class BlockEditorDialog(wx.Dialog):
+        """Edit extracted blocks while keeping their structure."""
+
+        KIND_LABELS = {
+            "heading": "заголовок",
+            "paragraph": "абзац",
+            "list_item": "пункт списка",
+            "quote": "цитата",
+            "verse": "строка стиха",
+            "footnote": "сноска",
+            "table_row": "строка таблицы",
+        }
+
+        def __init__(
+            self,
+            parent,
+            path: Path,
+            blocks: list[Block],
+            warnings: list[str] | None = None,
+        ) -> None:
+            super().__init__(
+                parent,
+                title=f"Редактирование текста — {path.name}",
+                size=(1000, 780),
+                style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+            )
+            self.SetMinSize((760, 600))
+            self.path = path
+            self.blocks = [
+                Block(
+                    kind=block.kind,
+                    text=block.text,
+                    level=block.level,
+                    emphasis=list(block.emphasis),
+                )
+                for block in blocks
+            ]
+            self.source_warnings = list(warnings or [])
+            self.changed_any = False
+            self._current = -1
+            self._loading = False
+            self._filling_issues = False
+            self._checked_once = False
+            self._issues: list[Issue] = []
+
+            root = wx.BoxSizer(wx.VERTICAL)
+            hint = wx.StaticText(
+                self,
+                label=(
+                    "Выберите абзац в списке и измените его текст справа. "
+                    "Изменения сохраняются в окне сразу. Тип абзаца — обычный, "
+                    "заголовок или список — не меняется. При изменении абзаца "
+                    "его пометки курсива и жирного сбрасываются. "
+                    "После «Сохранить исправления» они будут использованы при "
+                    "следующем преобразовании; исходный файл не изменяется. "
+                    "Кнопка «Отмена» отбрасывает все правки этого окна."
+                ),
+            )
+            hint.Wrap(940)
+            root.Add(hint, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
+            split = wx.BoxSizer(wx.HORIZONTAL)
+            left = wx.BoxSizer(wx.VERTICAL)
+            left.Add(
+                wx.StaticText(self, label=f"&Абзацы ({len(self.blocks)}):"),
+                0,
+                wx.BOTTOM,
+                4,
+            )
+            choices = [self._label_for(i) for i in range(len(self.blocks))]
+            self.block_list = wx.ListBox(
+                self,
+                choices=choices,
+                style=wx.LB_SINGLE | wx.LB_NEEDED_SB,
+                name="Абзацы",
+            )
+            self.block_list.SetMinSize((330, 300))
+            left.Add(self.block_list, 1, wx.EXPAND)
+            split.Add(left, 1, wx.EXPAND | wx.RIGHT, 10)
+
+            right = wx.BoxSizer(wx.VERTICAL)
+            self.block_info = wx.StaticText(self, label="")
+            right.Add(self.block_info, 0, wx.BOTTOM, 4)
+            self.text_ctrl = wx.TextCtrl(
+                self,
+                value="",
+                style=wx.TE_MULTILINE | wx.TE_PROCESS_ENTER | wx.TE_RICH2,
+                name="Текст выбранного абзаца",
+            )
+            self.text_ctrl.SetMinSize((510, 300))
+            right.Add(
+                wx.StaticText(self, label="&Текст абзаца:"), 0, wx.BOTTOM, 4
+            )
+            right.Add(self.text_ctrl, 1, wx.EXPAND)
+            split.Add(right, 2, wx.EXPAND)
+            root.Add(split, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
+            find_row = wx.BoxSizer(wx.HORIZONTAL)
+            find_row.Add(
+                wx.StaticText(self, label="&Найти:"),
+                0,
+                wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+                6,
+            )
+            self.find_ctrl = wx.TextCtrl(self, style=wx.TE_PROCESS_ENTER, name="Найти")
+            find_row.Add(self.find_ctrl, 1, wx.ALIGN_CENTER_VERTICAL)
+            self.find_btn = wx.Button(self, label="Найти &далее")
+            self.find_btn.SetMinSize((150, 32))
+            find_row.Add(self.find_btn, 0, wx.LEFT, 6)
+            root.Add(find_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
+            replace_row = wx.BoxSizer(wx.HORIZONTAL)
+            replace_row.Add(
+                wx.StaticText(self, label="&Заменить на:"),
+                0,
+                wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+                6,
+            )
+            self.replace_ctrl = wx.TextCtrl(
+                self, style=wx.TE_PROCESS_ENTER, name="Заменить на"
+            )
+            replace_row.Add(self.replace_ctrl, 1, wx.ALIGN_CENTER_VERTICAL)
+            self.replace_btn = wx.Button(self, label="&Заменить")
+            self.replace_btn.SetMinSize((130, 32))
+            replace_row.Add(self.replace_btn, 0, wx.LEFT, 6)
+            self.replace_all_btn = wx.Button(self, label="Заменить &везде")
+            self.replace_all_btn.SetMinSize((170, 32))
+            replace_row.Add(self.replace_all_btn, 0, wx.LEFT, 6)
+            root.Add(replace_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 6)
+
+            check_row = wx.BoxSizer(wx.HORIZONTAL)
+            self.check_btn = wx.Button(self, label="&Проверить ошибки")
+            self.check_btn.SetMinSize((200, 32))
+            check_row.Add(self.check_btn, 0)
+            self.issues_label = wx.StaticText(
+                self,
+                label="Проверяются пробелы, повторы слов, алфавит, скобки и необычные символы. Орфография пока не проверяется.",
+            )
+            check_row.Add(self.issues_label, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 10)
+            root.Add(check_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
+            self.issues_list = wx.ListBox(
+                self,
+                choices=[],
+                style=wx.LB_SINGLE | wx.LB_NEEDED_SB,
+                name="Замечания проверки",
+            )
+            self.issues_list.SetMinSize((-1, 95))
+            root.Add(self.issues_list, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
+            self.message_label = wx.StaticText(self, label="")
+            root.Add(self.message_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
+            button_row = wx.BoxSizer(wx.HORIZONTAL)
+            button_row.AddStretchSpacer(1)
+            self.save_btn = wx.Button(self, wx.ID_OK, "&Сохранить исправления")
+            self.save_btn.SetMinSize((220, 36))
+            self.cancel_btn = wx.Button(self, wx.ID_CANCEL, "&Отмена")
+            self.cancel_btn.SetMinSize((130, 36))
+            button_row.Add(self.save_btn, 0, wx.RIGHT, 8)
+            button_row.Add(self.cancel_btn, 0)
+            root.Add(button_row, 0, wx.EXPAND | wx.ALL, 12)
+            self.SetSizer(root)
+
+            self.block_list.Bind(wx.EVT_LISTBOX, self._on_block_selected)
+            self.text_ctrl.Bind(wx.EVT_TEXT, self._on_text_changed)
+            self.find_btn.Bind(wx.EVT_BUTTON, lambda e: self._find_next())
+            self.replace_btn.Bind(wx.EVT_BUTTON, lambda e: self._replace_one())
+            self.replace_all_btn.Bind(wx.EVT_BUTTON, lambda e: self._replace_all())
+            self.check_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_checks())
+            self.issues_list.Bind(wx.EVT_LISTBOX, self._on_issue_selected)
+            self.save_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_OK))
+            self.cancel_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CANCEL))
+            self.find_ctrl.Bind(wx.EVT_TEXT_ENTER, lambda e: self._find_next())
+            self.replace_ctrl.Bind(wx.EVT_TEXT_ENTER, lambda e: self._replace_one())
+
+            if self.blocks:
+                self.block_list.SetSelection(0)
+                self._show_block(0)
+            self.Centre()
+            self.block_list.SetFocus()
+
+        def _kind_label(self, block: Block) -> str:
+            label = self.KIND_LABELS.get(block.kind, "абзац")
+            if block.kind == "heading":
+                return f"{label} {block.level}"
+            return label
+
+        def _label_for(self, index: int) -> str:
+            block = self.blocks[index]
+            preview = " ".join(block.text.split())
+            if len(preview) > 95:
+                preview = preview[:92] + "…"
+            if not preview:
+                preview = "(пустой)"
+            return f"{index + 1}. [{self._kind_label(block)}] {preview}"
+
+        def _show_block(self, index: int) -> None:
+            if index < 0 or index >= len(self.blocks):
+                return
+            self._current = index
+            block = self.blocks[index]
+            self._loading = True
+            self.text_ctrl.SetValue(block.text)
+            self._loading = False
+            self.text_ctrl.SetInsertionPoint(0)
+            self.block_info.SetLabel(
+                f"Абзац {index + 1} из {len(self.blocks)}: "
+                f"{self._kind_label(block)}."
+            )
+            self.Layout()
+
+        def _on_block_selected(self, event) -> None:
+            self._show_block(event.GetSelection())
+            event.Skip()
+
+        def _select_block(self, index: int) -> None:
+            if index < 0 or index >= len(self.blocks):
+                return
+            if self._current >= 0:
+                self.block_list.SetString(self._current, self._label_for(self._current))
+            self.block_list.SetSelection(index)
+            self._show_block(index)
+
+        def _on_text_changed(self, event) -> None:
+            if self._loading or self._current < 0:
+                return
+            new_text = self.text_ctrl.GetValue()
+            old = self.blocks[self._current]
+            if new_text != old.text:
+                self.blocks[self._current] = Block(
+                    kind=old.kind,
+                    text=new_text,
+                    level=old.level,
+                    emphasis=[],
+                )
+                self._set_list_item(self._current)
+                self.changed_any = True
+                if self._checked_once:
+                    self._issues = []
+                    self._filling_issues = True
+                    self.issues_list.Clear()
+                    self._filling_issues = False
+                    self._checked_once = False
+                    self.issues_label.SetLabel(
+                        "Текст изменён. Нажмите «Проверить ошибки» ещё раз."
+                    )
+                self.message_label.SetLabel("")
+            event.Skip()
+
+        def _require_query(self) -> str | None:
+            query = self.find_ctrl.GetValue()
+            if not query:
+                self.message_label.SetLabel("Введите текст для поиска.")
+                self.find_ctrl.SetFocus()
+                return None
+            return query
+
+        def _find_next(self) -> bool:
+            query = self._require_query()
+            if query is None:
+                return False
+            pattern = re.compile(re.escape(query), re.IGNORECASE)
+            current_text = self.text_ctrl.GetValue()
+            start = self._current
+            from_pos = self.text_ctrl.GetSelection()[1]
+            n = len(self.blocks)
+            if n == 0:
+                return False
+            for step in range(n):
+                index = (start + step) % n
+                first = step == 0
+                text = current_text if first else self.blocks[index].text
+                match = pattern.search(text, from_pos if first else 0)
+                if match is not None:
+                    if index != self._current:
+                        self._select_block(index)
+                    self.text_ctrl.SetSelection(match.start(), match.end())
+                    self.message_label.SetLabel(
+                        f"Найдено в абзаце {index + 1}: «{match.group(0)}»."
+                    )
+                    self.text_ctrl.SetFocus()
+                    return True
+            if from_pos:
+                match = pattern.search(current_text, 0, from_pos)
+                if match is not None:
+                    self.text_ctrl.SetSelection(match.start(), match.end())
+                    self.message_label.SetLabel(
+                        f"Найдено в абзаце {self._current + 1}: «{match.group(0)}»."
+                    )
+                    self.text_ctrl.SetFocus()
+                    return True
+            self.message_label.SetLabel(f"Не найдено: «{query}».")
+            return False
+
+        def _replace_here(self, query: str, replacement: str) -> bool:
+            start, end = self.text_ctrl.GetSelection()
+            if start == end:
+                return False
+            if self.text_ctrl.GetStringSelection().casefold() != query.casefold():
+                return False
+            self.text_ctrl.Replace(start, end, replacement)
+            self.message_label.SetLabel("Заменено одно вхождение.")
+            return True
+
+        def _replace_one(self) -> None:
+            query = self._require_query()
+            if query is None:
+                return
+            replacement = self.replace_ctrl.GetValue()
+            if not self._replace_here(query, replacement):
+                if not self._find_next():
+                    return
+                self._replace_here(query, replacement)
+            self.text_ctrl.SetFocus()
+
+        def _replace_all(self) -> None:
+            query = self._require_query()
+            if query is None:
+                return
+            replacement = self.replace_ctrl.GetValue()
+            pattern = re.compile(re.escape(query), re.IGNORECASE)
+            total = 0
+            affected = 0
+            current = self._current
+            for index, block in enumerate(self.blocks):
+                new_text, count = pattern.subn(lambda m: replacement, block.text)
+                if not count:
+                    continue
+                self.blocks[index] = Block(
+                    kind=block.kind,
+                    text=new_text,
+                    level=block.level,
+                    emphasis=[],
+                )
+                self._set_list_item(index)
+                total += count
+                affected += 1
+            if not total:
+                self.message_label.SetLabel(f"Не найдено: «{query}».")
+                return
+            self.changed_any = True
+            if current >= 0:
+                self._show_block(current)
+            self._issues = []
+            self._checked_once = False
+            self._filling_issues = True
+            self.issues_list.Clear()
+            self._filling_issues = False
+            self.issues_label.SetLabel(
+                "Текст изменён. Нажмите «Проверить ошибки» ещё раз."
+            )
+            self.message_label.SetLabel(
+                f"Заменено вхождений: {total}; изменено абзацев: {affected}."
+            )
+
+        def _set_list_item(self, index: int) -> None:
+            self.block_list.SetString(index, self._label_for(index))
+
+        def _run_checks(self) -> None:
+            self._issues = check_blocks(self.blocks)
+            self._checked_once = True
+            self._filling_issues = True
+            try:
+                self.issues_list.Set(
+                    [f"Абзац {issue.block_index + 1}: {issue.message}" for issue in self._issues]
+                )
+                self.issues_list.SetSelection(-1)
+            finally:
+                self._filling_issues = False
+            if self._issues:
+                self.issues_label.SetLabel(
+                    f"Найдено замечаний: {len(self._issues)}. Это подсказки, текст не изменялся."
+                )
+            else:
+                self.issues_label.SetLabel(
+                    "Проверка не нашла технических замечаний. Орфография не проверялась."
+                )
+
+        def _on_issue_selected(self, event) -> None:
+            if self._filling_issues:
+                return
+            number = event.GetSelection()
+            if number < 0 or number >= len(self._issues):
+                return
+            issue = self._issues[number]
+            self._select_block(issue.block_index)
+            if issue.start is not None:
+                text = self.text_ctrl.GetValue()
+                start = max(0, min(issue.start, len(text)))
+                end = start + 1 if issue.end is None else max(start, min(issue.end, len(text)))
+                self.text_ctrl.SetSelection(start, max(start, end))
+            self.text_ctrl.SetFocus()
+            event.Skip()
+
+        def get_blocks(self) -> list[Block]:
+            return [
+                Block(
+                    kind=block.kind,
+                    text=block.text,
+                    level=block.level,
+                    emphasis=list(block.emphasis),
+                )
+                for block in self.blocks
+            ]
+
     class ConverterFrame(wx.Frame):
         def __init__(self) -> None:
             super().__init__(
@@ -59,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
             self.busy = False
             self.cancel_event = threading.Event()
             self._done_indices: set[int] = set()
+            self.edited_documents: dict[Path, tuple[list[Block], list[str]]] = {}
             self._out_dir = Path.home() / "Documents" / "BRF Converter"
             icon = app_icon_path()
             if icon.is_file():
@@ -103,7 +512,8 @@ def main(argv: list[str] | None = None) -> int:
             self.add_files_btn = wx.Button(panel, label="&Добавить файлы…")
             self.add_folder_btn = wx.Button(panel, label="Добавить &папку…")
             self.clear_btn = wx.Button(panel, label="О&чистить список")
-            for button in (self.add_files_btn, self.add_folder_btn, self.clear_btn):
+            self.edit_btn = wx.Button(panel, label="&Редактировать текст…")
+            for button in (self.add_files_btn, self.add_folder_btn, self.clear_btn, self.edit_btn):
                 button.SetMinSize((150, 34))
                 file_btn_sizer.Add(button, 0, wx.RIGHT, 8)
             root.Add(file_btn_sizer, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
@@ -354,6 +764,10 @@ def main(argv: list[str] | None = None) -> int:
             self.add_files_btn.Bind(wx.EVT_BUTTON, lambda e: self._choose_files())
             self.add_folder_btn.Bind(wx.EVT_BUTTON, lambda e: self._choose_folder())
             self.clear_btn.Bind(wx.EVT_BUTTON, lambda e: self._clear_files())
+            self.edit_btn.Bind(wx.EVT_BUTTON, lambda e: self._edit_selected_text())
+            self.file_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: self._on_file_selected())
+            self.file_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, lambda e: self._on_file_selected())
+            self.file_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda e: self._edit_selected_text())
             self.choose_output_btn.Bind(wx.EVT_BUTTON, lambda e: self._choose_output())
             self.convert_btn.Bind(wx.EVT_BUTTON, lambda e: self._convert())
             self.cancel_btn.Bind(wx.EVT_BUTTON, lambda e: self._cancel())
@@ -376,6 +790,10 @@ def main(argv: list[str] | None = None) -> int:
             self.convert_btn.Enable(bool(self.inputs) and not self.busy)
             self.cancel_btn.Enable(self.busy)
             self.open_folder_btn.Enable(self._out_dir.is_dir() and not self.busy)
+            selected = self.file_list.GetFirstSelected()
+            self.edit_btn.Enable(
+                not self.busy and selected >= 0 and selected < len(self.inputs)
+            )
             for widget in (
                 self.add_files_btn, self.add_folder_btn, self.clear_btn,
                 self.choose_output_btn, self.output_ctrl, self.width_spin,
@@ -390,6 +808,69 @@ def main(argv: list[str] | None = None) -> int:
             self.all_separators_check.Enable(
                 not self.busy and self.separators_check.GetValue()
             )
+
+        def _on_file_selected(self) -> None:
+            self.edit_btn.Enable(
+                not self.busy
+                and 0 <= self.file_list.GetFirstSelected() < len(self.inputs)
+            )
+
+        def _edit_selected_text(self) -> None:
+            if self.busy:
+                return
+            row = self.file_list.GetFirstSelected()
+            if row < 0 or row >= len(self.inputs):
+                wx.MessageBox(
+                    "Выберите один файл в списке, затем нажмите «Редактировать текст».",
+                    "Редактирование текста",
+                    wx.OK | wx.ICON_INFORMATION,
+                    self,
+                )
+                return
+            path = self.inputs[row]
+            try:
+                with wx.BusyCursor():
+                    if path in self.edited_documents:
+                        blocks, warnings = self.edited_documents[path]
+                        blocks = [
+                            Block(
+                                kind=b.kind,
+                                text=b.text,
+                                level=b.level,
+                                emphasis=list(b.emphasis),
+                            )
+                            for b in blocks
+                        ]
+                        warnings = list(warnings)
+                    else:
+                        blocks, warnings = prepare_blocks(
+                            path, self._collect_options()
+                        )
+            except ConversionError as exc:
+                wx.MessageBox(
+                    f"Не удалось извлечь текст из файла:\n{exc}",
+                    "Ошибка редактирования",
+                    wx.OK | wx.ICON_ERROR,
+                    self,
+                )
+                return
+            dialog = BlockEditorDialog(self, path, blocks, warnings)
+            result = dialog.ShowModal()
+            if result == wx.ID_OK:
+                new_blocks = dialog.get_blocks()
+                if dialog.changed_any:
+                    self.edited_documents[path] = (new_blocks, list(warnings))
+                    self.file_list.SetItem(row, 1, "ожидает (текст исправлен)")
+                    self._log(
+                        f"Текст файла {path.name} исправлен; "
+                        "при преобразовании будет использована исправленная версия."
+                    )
+                    self._set_status(
+                        f"Выбрано файлов: {len(self.inputs)}. "
+                        "Есть исправленные тексты."
+                    )
+                self._apply_idle_state()
+            dialog.Destroy()
 
         def _add_paths(self, paths: list[Path]) -> None:
             if self.busy:
@@ -428,6 +909,8 @@ def main(argv: list[str] | None = None) -> int:
                 + (f" Пропущено: {skipped}." if skipped else "")
             )
             self._set_status(f"Выбрано файлов: {len(self.inputs)}.")
+            if added and self.file_list.GetFirstSelected() < 0:
+                self.file_list.Select(0)
             self._apply_idle_state()
 
         def _clear_files(self) -> None:
@@ -435,6 +918,7 @@ def main(argv: list[str] | None = None) -> int:
                 return
             self.inputs.clear()
             self.file_list.DeleteAllItems()
+            self.edited_documents.clear()
             self._set_status("Файлы не выбраны.")
             self.gauge.SetValue(0)
             self._log("Список файлов очищен.")
@@ -595,11 +1079,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             self._apply_idle_state()
             inputs = list(self.inputs)
+            prepared = dict(self.edited_documents)
             threading.Thread(
-                target=self._worker, args=(inputs, self._out_dir, options), daemon=True
+                target=self._worker,
+                args=(inputs, self._out_dir, options, prepared),
+                daemon=True,
             ).start()
 
-        def _worker(self, inputs, out_dir, options) -> None:
+        def _worker(self, inputs, out_dir, options, prepared=None) -> None:
             try:
                 results = convert_many(
                     inputs,
@@ -607,6 +1094,7 @@ def main(argv: list[str] | None = None) -> int:
                     options=options,
                     cancel_event=self.cancel_event,
                     progress=lambda i, n, r: wx.CallAfter(self._on_result, i, n, r),
+                    prepared_blocks=prepared,
                 )
                 wx.CallAfter(self._finish, results)
             except Exception as exc:  # unexpected bug; still report instead of freezing
@@ -623,6 +1111,12 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     status = "ошибка"
                 self.file_list.SetItem(row, 1, status)
+                if (
+                    result.ok
+                    and row < len(self.inputs)
+                    and self.inputs[row] in self.edited_documents
+                ):
+                    self.file_list.SetItem(row, 1, "готово (исправленный текст)")
             if result.ok:
                 self._log(f"[{index}/{total}] {result.input_path.name}: {result.message}")
                 if result.brf_path:

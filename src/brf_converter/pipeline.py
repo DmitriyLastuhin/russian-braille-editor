@@ -99,25 +99,16 @@ def _write_atomic(path: Path, data: bytes) -> None:
     tmp.replace(path)
 
 
-def convert_file(
+def prepare_blocks(
     input_path: str | Path,
-    output_dir: str | Path | None = None,
-    *,
     options: ConversionOptions | None = None,
-) -> ConversionResult:
-    """Convert one document and return a result.
-
-    All original files are opened read-only.  Errors are reported through
-    ConversionError to the CLI/GUI layer.
-    """
+) -> tuple[list[Block], list[str]]:
+    """Extract and normalize text for editing or for a normal conversion."""
 
     opts = options or ConversionOptions()
     src = Path(input_path).expanduser().resolve()
     if not src.is_file():
         raise ConversionError(f"файл не найден: {src}")
-    out_dir = Path(output_dir).expanduser().resolve() if output_dir else src.parent / "brf-output"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     try:
         extraction = extract_document(
             src,
@@ -136,6 +127,37 @@ def convert_file(
         blocks = _without_footnotes(blocks)
     if not blocks:
         raise ConversionError("в документе не найден текст для преобразования")
+    return blocks, warnings
+
+
+def convert_file(
+    input_path: str | Path,
+    output_dir: str | Path | None = None,
+    *,
+    options: ConversionOptions | None = None,
+    prepared_blocks: list[Block] | None = None,
+    prepared_warnings: list[str] | None = None,
+) -> ConversionResult:
+    """Convert one document and return a result.
+
+    All original files are opened read-only.  Errors are reported through
+    ConversionError to the CLI/GUI layer.
+    """
+
+    opts = options or ConversionOptions()
+    src = Path(input_path).expanduser().resolve()
+    if not src.is_file():
+        raise ConversionError(f"файл не найден: {src}")
+    out_dir = Path(output_dir).expanduser().resolve() if output_dir else src.parent / "brf-output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if prepared_blocks is None:
+        blocks, warnings = prepare_blocks(src, opts)
+    else:
+        warnings = list(prepared_warnings or [])
+        blocks = _normalize_blocks(prepared_blocks, warnings)
+        if not blocks:
+            raise ConversionError("в исправленном документе не осталось текста")
 
     translation_sources = [
         decorate_with_braille_markers(block.text, block.emphasis)
@@ -250,13 +272,27 @@ def convert_many(
     options: ConversionOptions | None = None,
     cancel_event: threading.Event | None = None,
     progress=None,
+    prepared_blocks: dict[Path, tuple[list[Block], list[str]]] | None = None,
 ) -> list[ConversionResult]:
     results: list[ConversionResult] = []
     for index, path in enumerate(paths, 1):
         if cancel_event is not None and cancel_event.is_set():
             break
         try:
-            result = convert_file(path, output_dir, options=options)
+            prepared = None
+            if prepared_blocks is not None:
+                prepared = prepared_blocks.get(Path(path).expanduser().resolve())
+            if prepared is None:
+                result = convert_file(path, output_dir, options=options)
+            else:
+                prepared_list, prepared_warnings = prepared
+                result = convert_file(
+                    path,
+                    output_dir,
+                    options=options,
+                    prepared_blocks=prepared_list,
+                    prepared_warnings=prepared_warnings,
+                )
         except ConversionError as exc:
             result = ConversionResult(input_path=Path(path), ok=False, message=str(exc))
         results.append(result)

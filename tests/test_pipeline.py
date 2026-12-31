@@ -7,6 +7,7 @@ import pytest
 from brf_converter.extractors.dispatch import SUPPORTED_EXTENSIONS
 from brf_converter.models import ConversionError, ConversionOptions
 from brf_converter.pipeline import convert_file, convert_many
+from brf_converter.pipeline import prepare_blocks
 from brf_converter.validator import (
     validate_brf,
     validate_clean_text,
@@ -218,6 +219,71 @@ def test_second_conversion_gets_unique_name(tmp_path):
     assert first.brf_path != second.brf_path
     assert second.brf_path.exists()
     assert first.brf_path.exists()
+
+
+def test_edited_blocks_are_used_without_changing_source(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    options = ConversionOptions(
+        table_of_contents=False,
+        page_numbers=False,
+        hyphenate=False,
+    )
+    blocks, warnings = prepare_blocks(source, options)
+    original = blocks[0].text
+    assert blocks[0].kind == "paragraph"
+    blocks[0] = blocks[0].__class__(
+        kind="heading",
+        text="Исправленный заголовок",
+        level=2,
+        emphasis=[],
+    )
+    result = convert_file(
+        source,
+        tmp_path / "out",
+        options=options,
+        prepared_blocks=blocks,
+        prepared_warnings=warnings,
+    )
+    clean = result.text_path.read_text("utf-8-sig")
+    lines = clean.splitlines()
+    assert lines[0] == "Исправленный заголовок"
+    assert original not in clean
+    assert "Исправленный заголовок" in clean
+    assert "Второй абзац" in clean
+    assert source.read_text("utf-8") != clean
+
+
+def test_prepared_document_without_edits_matches_normal_conversion(tmp_path):
+    source = factory.make_docx(tmp_path / "book.docx")
+    options = ConversionOptions(overwrite=True)
+    normal = convert_file(source, tmp_path / "normal", options=options)
+    blocks, warnings = prepare_blocks(source, options)
+    prepared = convert_file(
+        source,
+        tmp_path / "prepared",
+        options=options,
+        prepared_blocks=blocks,
+        prepared_warnings=warnings,
+    )
+    assert normal.brf_path.read_bytes() == prepared.brf_path.read_bytes()
+    assert normal.text_path.read_bytes() == prepared.text_path.read_bytes()
+    assert normal.emotion_path.read_bytes() == prepared.emotion_path.read_bytes()
+
+
+def test_convert_many_uses_matching_prepared_blocks(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    options = ConversionOptions(table_of_contents=False, page_numbers=False)
+    blocks, warnings = prepare_blocks(source, options)
+    blocks[0] = blocks[0].__class__(kind="paragraph", text="Новый первый абзац.")
+    results = convert_many(
+        [source],
+        tmp_path / "out",
+        options=options,
+        prepared_blocks={source.resolve(): (blocks, warnings)},
+    )
+    assert results[0].ok
+    clean = results[0].text_path.read_text("utf-8-sig")
+    assert clean.startswith("Новый первый абзац.\n")
 
 
 def test_overwrite_uses_same_name(tmp_path):

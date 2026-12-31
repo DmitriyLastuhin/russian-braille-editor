@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+
+from .models import Block
+
+
+@dataclass(frozen=True, slots=True)
+class Issue:
+    """One possible problem in an editable text block."""
+
+    block_index: int
+    message: str
+    start: int | None = None
+    end: int | None = None
+
+
+_REPEATED_WORD_RE = re.compile(
+    r"\b([А-Яа-яЁёA-Za-z]{2,})[ \t]+\1\b", re.IGNORECASE
+)
+_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+(?=[,.;:!?…])")
+
+_BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
+_QUOTE_PAIRS = (("«", "»"), ("„", "“"), ("“", "”"))
+_COMMON_PUNCTUATION = set(
+    " .,;:!?…-–—()[]{}«»„“”\"'№§%+*/\\=<>@#&_^~`|•●▪◦‣·"
+)
+
+
+def _add(
+    issues: list[Issue],
+    index: int,
+    message: str,
+    start: int | None = None,
+    end: int | None = None,
+) -> None:
+    issues.append(Issue(index, message, start, end))
+
+
+def check_blocks(blocks: list[Block]) -> list[Issue]:
+    """Find likely typos and leftovers that can be checked without a dictionary.
+
+    These are hints, not automatic corrections: the editor always shows them
+    to the user and never changes the text by itself.
+    """
+
+    issues: list[Issue] = []
+    for index, block in enumerate(blocks):
+        text = block.text
+        if not text:
+            _add(issues, index, "пустой абзац")
+            continue
+
+        for match in re.finditer(r" {2,}", text):
+            _add(issues, index, "двойной пробел", match.start(), match.end())
+        for match in _CONTROL_RE.finditer(text):
+            _add(issues, index, "невидимый управляющий символ", match.start(), match.end())
+        for match in re.finditer("\ufffd", text):
+            _add(issues, index, "символ-заменитель U+FFFD", match.start(), match.end())
+        for match in _SPACE_BEFORE_PUNCT_RE.finditer(text):
+            _add(issues, index, "пробел перед знаком препинания", match.start(), match.end())
+        for match in _REPEATED_WORD_RE.finditer(text):
+            _add(
+                issues,
+                index,
+                f"повтор слова: «{match.group(1)}»",
+                match.start(),
+                match.end(),
+            )
+        for match in _WORD_RE.finditer(text):
+            word = match.group(0)
+            has_cyrillic = any("А" <= ch <= "я" or ch in "Ёё" for ch in word)
+            has_latin = any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in word)
+            if has_cyrillic and has_latin:
+                _add(
+                    issues,
+                    index,
+                    f"в слове смешаны русские и латинские буквы: «{word}»",
+                    match.start(),
+                    match.end(),
+                )
+
+        for left, right in _BRACKET_PAIRS.items():
+            if text.count(left) != text.count(right):
+                _add(issues, index, f"непарная скобка: «{left}» и «{right}»")
+        for left, right in _QUOTE_PAIRS:
+            if text.count(left) != text.count(right):
+                _add(issues, index, f"непарные кавычки: «{left}» и «{right}»")
+        if text.count('"') % 2:
+            _add(issues, index, "непарная прямая кавычка")
+
+        for match in re.finditer(r"\S", text):
+            ch = match.group(0)
+            if ch.isspace() or ch.isalnum() or ch in _COMMON_PUNCTUATION:
+                continue
+            if unicodedata.category(ch) == "Mn":
+                # Combining accents (stress marks and similar) are legitimate.
+                continue
+            _add(
+                issues,
+                index,
+                f"необычный символ: «{ch}» (возможна ошибка распознавания)",
+                match.start(),
+                match.end(),
+            )
+
+        for match in re.finditer("•", text):
+            if match.start() > 0 and text[: match.start()].strip():
+                _add(issues, index, "маркер списка внутри абзаца", match.start(), match.end())
+
+    return issues

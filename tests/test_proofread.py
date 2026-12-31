@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+from brf_converter.models import Block
+from brf_converter.proofread import check_blocks
+
+
+def messages_for(text: str, kind: str = "paragraph") -> list[str]:
+    return [
+        issue.message
+        for issue in check_blocks([Block(kind=kind, text=text)])
+    ]
+
+
+def test_tidy_text_has_no_technical_issues():
+    assert check_blocks([Block("paragraph", "Обычный текст без замечаний.")]) == []
+
+
+def test_reports_double_space_repeated_word_and_mixed_alphabet():
+    messages = messages_for("Это  очень очень важно, очень очень важно для рaботы.")
+    assert "двойной пробел" in messages
+    assert "повтор слова: «очень»" in messages
+    assert any("смешаны русские и латинские" in message for message in messages)
+
+
+def test_reports_unpaired_punctuation_and_odd_symbol():
+    messages = messages_for("Текст (без закрывающей скобки и «кавычки» ◆.")
+    assert any("непарная скобка" in message for message in messages)
+    assert any("необычный символ" in message for message in messages)
+
+
+def test_issue_points_to_block_and_character_range():
+    issues = check_blocks(
+        [Block("paragraph", "Нормально."), Block("paragraph", "Это  два пробела.")]
+    )
+    double = next(issue for issue in issues if issue.message == "двойной пробел")
+    assert double.block_index == 1
+    assert double.start == 3
+    assert double.end == 5
+
+
+def test_regular_list_bullet_is_not_an_issue():
+    assert check_blocks([Block("list_item", "• Первый пункт.")]) == []
