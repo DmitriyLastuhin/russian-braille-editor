@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$SkipPush,
     [switch]$SkipTests
 )
@@ -101,7 +101,9 @@ if (-not $SkipPush) {
     $env:GIT_CONFIG_KEY_0 = 'http.extraHeader'
     $env:GIT_CONFIG_VALUE_0 = "Authorization: Basic $encoded"
     try {
-        git push -u origin beta 2>$null
+        # Системный Schannel на этой машине не отдаёт учётные данные
+        # (SEC_E_NO_CREDENTIALS); OpenSSL из комплекта Git работает.
+        git -c http.sslBackend=openssl push -u origin beta 2>$null
         if ($LASTEXITCODE -ne 0) { throw 'git push origin beta завершился с ошибкой.' }
     } finally {
         Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue
