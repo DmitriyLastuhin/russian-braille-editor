@@ -16,6 +16,9 @@ from .common import add_block, normalize_bullet, table_to_blocks
 
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_MC_FALLBACK = (
+    "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+)
 _HEADING_RE = re.compile(r"(?:heading|заголовок)\s*([1-9])", re.IGNORECASE)
 
 
@@ -191,6 +194,33 @@ def _paragraph_text(
     return "".join(parts), spans
 
 
+def _textbox_paragraphs(container, document) -> list[Paragraph]:
+    """Return paragraphs from unique Word text boxes below *container*.
+
+    Modern Word files store each floating text box twice: a DrawingML copy
+    inside mc:Choice and a VML fallback inside mc:Fallback.  Only the Choice
+    copy is used.  Paragraphs inside nested text boxes are handled when their
+    own text box is visited, so they are not returned twice.
+    """
+
+    result: list[Paragraph] = []
+    for content in container.iter(qn("w:txbxContent")):
+        if any(ancestor.tag == _MC_FALLBACK for ancestor in content.iterancestors()):
+            continue
+        for p_el in content.iter(qn("w:p")):
+            nearest_box = next(
+                (
+                    ancestor
+                    for ancestor in p_el.iterancestors()
+                    if ancestor.tag == qn("w:txbxContent")
+                ),
+                None,
+            )
+            if nearest_box is content:
+                result.append(Paragraph(p_el, document))
+    return result
+
+
 def extract_docx(path: Path, *, inline_footnotes: bool = False) -> Extraction:
     doc = Document(str(path))
     blocks: list[Block] = []
@@ -205,69 +235,77 @@ def extract_docx(path: Path, *, inline_footnotes: bool = False) -> Extraction:
     except (OSError, zipfile.BadZipFile):
         warnings.append("не удалось проверить сноски DOCX")
 
+    def add_paragraph(paragraph: Paragraph) -> None:
+        text, emphasis = _paragraph_text(
+            paragraph,
+            inline_footnotes=inline_footnotes,
+            footnotes=footnotes,
+            endnotes=endnotes,
+        )
+        if not text.strip():
+            return
+        level = _heading_level(paragraph)
+        style = _style_name(paragraph).casefold()
+        if level is not None:
+            for line in [x.strip() for x in text.splitlines() if x.strip()]:
+                add_block(blocks, "heading", line, level)
+            return
+
+        style_id = (paragraph.style.style_id or "").casefold() if paragraph.style else ""
+        compact_style = (style + " " + style_id).replace(" ", "")
+        style_is_bullet = "listbullet" in compact_style or "маркированн" in compact_style
+        style_is_number = (
+            "listnumber" in compact_style
+            or "listnumbered" in compact_style
+            or "numberlist" in compact_style
+            or "нумерованн" in compact_style
+        )
+        is_list = _has_numbering(paragraph) or style_is_bullet or style_is_number
+        if is_list:
+            num_id, ilvl = _numbering_id(paragraph)
+            key = (num_id, ilvl) if num_id else ("style", 0)
+            is_numbered = style_is_number or (
+                _has_numbering(paragraph)
+                and any(word in style for word in ("number", "нумер", "numbered"))
+            )
+            if is_numbered:
+                counters[key] = counters.get(key, 0) + 1
+                prefix = f"{counters[key]}. "
+            else:
+                prefix = "• "
+            text = normalize_bullet(text)
+            if not (text.startswith("• ") or re.match(r"^\d+[.)]\s", text)):
+                text = prefix + text.lstrip()
+            for line in [x.strip() for x in text.splitlines() if x.strip()]:
+                add_block(blocks, "list_item", line)
+        else:
+            lines = [x.strip() for x in text.splitlines() if x.strip()]
+            kind = "verse" if len(lines) > 1 else "paragraph"
+            for line in lines:
+                add_block(blocks, kind, line)
+            if len(lines) == 1 and emphasis:
+                offset = len(text) - len(text.lstrip())
+                stripped = text.strip()
+                adjusted = [
+                    (max(0, start - offset), min(len(stripped), end - offset), style)
+                    for start, end, style in emphasis
+                ]
+                blocks[-1].emphasis = [
+                    (start, end, style)
+                    for start, end, style in adjusted
+                    if end > start
+                ]
+
+    def add_textbox_paragraphs(container) -> None:
+        for extra in _textbox_paragraphs(container, doc):
+            add_paragraph(extra)
+
     body = doc.element.body
     for child in body.iterchildren():
         if child.tag == qn("w:p"):
             paragraph = Paragraph(child, doc)
-            text, emphasis = _paragraph_text(
-                paragraph,
-                inline_footnotes=inline_footnotes,
-                footnotes=footnotes,
-                endnotes=endnotes,
-            )
-            if not text.strip():
-                continue
-            level = _heading_level(paragraph)
-            style = _style_name(paragraph).casefold()
-            if level is not None:
-                for line in [x.strip() for x in text.splitlines() if x.strip()]:
-                    add_block(blocks, "heading", line, level)
-                continue
-
-            style_id = (paragraph.style.style_id or "").casefold() if paragraph.style else ""
-            compact_style = (style + " " + style_id).replace(" ", "")
-            style_is_bullet = "listbullet" in compact_style or "маркированн" in compact_style
-            style_is_number = (
-                "listnumber" in compact_style
-                or "listnumbered" in compact_style
-                or "numberlist" in compact_style
-                or "нумерованн" in compact_style
-            )
-            is_list = _has_numbering(paragraph) or style_is_bullet or style_is_number
-            if is_list:
-                num_id, ilvl = _numbering_id(paragraph)
-                key = (num_id, ilvl) if num_id else ("style", 0)
-                is_numbered = style_is_number or (
-                    _has_numbering(paragraph)
-                    and any(word in style for word in ("number", "нумер", "numbered"))
-                )
-                if is_numbered:
-                    counters[key] = counters.get(key, 0) + 1
-                    prefix = f"{counters[key]}. "
-                else:
-                    prefix = "• "
-                text = normalize_bullet(text)
-                if not (text.startswith("• ") or re.match(r"^\d+[.)]\s", text)):
-                    text = prefix + text.lstrip()
-                for line in [x.strip() for x in text.splitlines() if x.strip()]:
-                    add_block(blocks, "list_item", line)
-            else:
-                lines = [x.strip() for x in text.splitlines() if x.strip()]
-                kind = "verse" if len(lines) > 1 else "paragraph"
-                for line in lines:
-                    add_block(blocks, kind, line)
-                if len(lines) == 1 and emphasis:
-                    offset = len(text) - len(text.lstrip())
-                    stripped = text.strip()
-                    adjusted = [
-                        (max(0, start - offset), min(len(stripped), end - offset), style)
-                        for start, end, style in emphasis
-                    ]
-                    blocks[-1].emphasis = [
-                        (start, end, style)
-                        for start, end, style in adjusted
-                        if end > start
-                    ]
+            add_paragraph(paragraph)
+            add_textbox_paragraphs(child)
         elif child.tag == qn("w:tbl"):
             table = Table(child, doc)
             rows = [[cell.text for cell in row.cells] for row in table.rows]
@@ -275,6 +313,7 @@ def extract_docx(path: Path, *, inline_footnotes: bool = False) -> Extraction:
                 continue
             has_header = _row_is_header(table.rows[0])
             blocks.extend(table_to_blocks(rows, has_header=has_header))
+            add_textbox_paragraphs(child)
 
     if not inline_footnotes and (footnotes or endnotes):
         add_block(blocks, "heading", "Примечания", 1)

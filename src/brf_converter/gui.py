@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 
 from . import __version__
+from .drafts import load_draft, remove_draft, save_draft
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
 from .folder_layout import output_subdir, unique_folder_label
 from .models import Block, ConversionError, ConversionOptions, ConversionResult
@@ -96,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
             self._checked_once = False
             self._issues: list[Issue] = []
             self._selected_issue: Issue | None = None
+            self._revision = 0
+            self._check_running = False
+            self._check_cancel = threading.Event()
+            self._check_generation = 0
 
             root = wx.BoxSizer(wx.VERTICAL)
             hint = wx.StaticText(
@@ -287,6 +292,9 @@ def main(argv: list[str] | None = None) -> int:
             new_text = self.text_ctrl.GetValue()
             old = self.blocks[self._current]
             if new_text != old.text:
+                self._revision += 1
+                if self._check_running:
+                    self._check_cancel.set()
                 self.blocks[self._current] = Block(
                     kind=old.kind,
                     text=new_text,
@@ -295,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 self._set_list_item(self._current)
                 self.changed_any = True
-                if self._checked_once:
+                if self._checked_once or self._check_running:
                     self._issues = []
                     self._selected_issue = None
                     self._filling_issues = True
@@ -400,6 +408,9 @@ def main(argv: list[str] | None = None) -> int:
                 self.message_label.SetLabel(f"Не найдено: «{query}».")
                 return
             self.changed_any = True
+            self._revision += 1
+            if self._check_running:
+                self._check_cancel.set()
             if current >= 0:
                 self._show_block(current)
             self._issues = []
@@ -419,18 +430,124 @@ def main(argv: list[str] | None = None) -> int:
             self.block_list.SetString(index, self._label_for(index))
 
         def _run_checks(self) -> None:
-            issues = check_blocks(self.blocks)
-            spell_error = None
+            if self._check_running:
+                self._check_cancel.set()
+                self.issues_label.SetLabel("Останавливаю проверку…")
+                return
+            self._check_running = True
+            self._check_cancel = threading.Event()
+            self._check_generation += 1
+            generation = self._check_generation
+            revision = self._revision
+            blocks = self.get_blocks()
+            self._issues = []
+            self._selected_issue = None
+            self._checked_once = False
+            self._filling_issues = True
             try:
-                with wx.BusyCursor():
-                    spell_issues = check_spelling(
-                        self.blocks, get_russian_spellchecker()
+                self.issues_list.Clear()
+                self.issues_list.SetSelection(-1)
+            finally:
+                self._filling_issues = False
+            self.message_label.SetLabel("")
+            self.issues_label.SetLabel("Идёт проверка текста…")
+            self.check_btn.SetLabel("&Остановить проверку")
+            self.suggest_btn.Disable()
+            threading.Thread(
+                target=self._check_worker,
+                args=(generation, revision, blocks, self._check_cancel),
+                daemon=True,
+            ).start()
+
+        def _check_worker(self, generation, revision, blocks, cancel_event) -> None:
+            tech: list[Issue] = []
+            spell: list[Issue] = []
+            error = None
+            try:
+                tech = check_blocks(
+                    blocks,
+                    progress=lambda done, total: wx.CallAfter(
+                        self._on_check_progress,
+                        generation,
+                        done,
+                        total,
+                        "Грамматика",
+                    ),
+                    cancel_event=cancel_event,
+                )
+                if not cancel_event.is_set():
+                    wx.CallAfter(
+                        self._on_check_progress,
+                        generation,
+                        0,
+                        len(blocks),
+                        "Орфография",
                     )
-            except SpellcheckError as exc:
-                spell_issues = []
-                spell_error = str(exc)
+                    try:
+                        checker = get_russian_spellchecker()
+                    except SpellcheckError as exc:
+                        error = str(exc)
+                    else:
+                        spell = check_spelling(
+                            blocks,
+                            checker,
+                            progress=lambda done, total: wx.CallAfter(
+                                self._on_check_progress,
+                                generation,
+                                done,
+                                total,
+                                "Орфография",
+                            ),
+                            cancel_event=cancel_event,
+                        )
+            except Exception as exc:
+                error = f"ошибка проверки: {exc}"
+            wx.CallAfter(
+                self._finish_checks,
+                generation,
+                revision,
+                tech,
+                spell,
+                error,
+                cancel_event.is_set(),
+            )
+
+        def _on_check_progress(
+            self, generation: int, done: int, total: int, phase: str
+        ) -> None:
+            if generation != self._check_generation or not self._check_running:
+                return
+            self.issues_label.SetLabel(f"{phase}: {done} из {total} абзацев…")
+
+        def _finish_checks(
+            self,
+            generation: int,
+            revision: int,
+            tech: list[Issue],
+            spell: list[Issue],
+            error: str | None,
+            cancelled: bool,
+        ) -> None:
+            if generation != self._check_generation:
+                return
+            self._check_running = False
+            self.check_btn.SetLabel("&Проверить ошибки")
+            self.suggest_btn.Enable(True)
+            if cancelled:
+                if revision == self._revision:
+                    self.issues_label.SetLabel("Проверка остановлена.")
+                else:
+                    self.issues_label.SetLabel(
+                        "Текст изменён. Нажмите «Проверить ошибки» ещё раз."
+                    )
+                return
+            if revision != self._revision:
+                self.issues_label.SetLabel(
+                    "Текст изменён. Нажмите «Проверить ошибки» ещё раз."
+                )
+                return
             self._issues = sorted(
-                issues + spell_issues,
+                tech + spell,
                 key=lambda issue: (
                     issue.block_index,
                     issue.start if issue.start is not None else -1,
@@ -448,17 +565,21 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 self._filling_issues = False
             if self._issues:
-                message = (
+                self.issues_label.SetLabel(
                     f"Найдено замечаний: {len(self._issues)}, "
-                    f"из них по словарю: {len(spell_issues)}. Это подсказки."
+                    f"из них по словарю: {len(spell)}. Это подсказки."
                 )
-                self.issues_label.SetLabel(message)
             else:
                 self.issues_label.SetLabel("Замечаний не найдено.")
-            if spell_error:
+            if error:
                 self.issues_label.SetLabel(
-                    self.issues_label.GetLabel() + f" Словарь недоступен: {spell_error}"
+                    self.issues_label.GetLabel() + f" Словарь недоступен: {error}"
                 )
+
+        def Destroy(self) -> bool:
+            self._check_generation += 1
+            self._check_cancel.set()
+            return super().Destroy()
 
         def _on_issue_selected(self, event) -> None:
             if self._filling_issues:
@@ -927,6 +1048,23 @@ def main(argv: list[str] | None = None) -> int:
                         f"Текст файла {path.name} исправлен; "
                         "при преобразовании будет использована исправленная версия."
                     )
+                    try:
+                        save_draft(path, new_blocks, warnings)
+                        self._log(
+                            "    черновик сохранён; он переживёт закрытие программы "
+                            "до успешного преобразования."
+                        )
+                    except Exception as exc:
+                        self._log(
+                            f"    предупреждение: не удалось сохранить черновик: {exc}"
+                        )
+                        wx.MessageBox(
+                            "Исправления приняты в этой сессии, но не удалось "
+                            f"сохранить их на диск:\n{exc}",
+                            "Черновик не сохранён",
+                            wx.OK | wx.ICON_WARNING,
+                            self,
+                        )
                     self._set_status(
                         f"Выбрано файлов: {len(self.inputs)}. "
                         "Есть исправленные тексты."
@@ -939,6 +1077,7 @@ def main(argv: list[str] | None = None) -> int:
                 return
             added = 0
             skipped = 0
+            restored = 0
             for raw in paths:
                 try:
                     path = Path(raw).expanduser().resolve()
@@ -976,11 +1115,22 @@ def main(argv: list[str] | None = None) -> int:
                 for candidate in accepted:
                     self.inputs.append(candidate)
                     row = self.file_list.InsertItem(self.file_list.GetItemCount(), str(candidate))
-                    self.file_list.SetItem(row, 1, "ожидает")
+                    saved = load_draft(candidate)
+                    if saved is not None:
+                        self.edited_documents[candidate] = saved
+                        self.file_list.SetItem(row, 1, "ожидает (сохранённые правки)")
+                        restored += 1
+                    else:
+                        self.file_list.SetItem(row, 1, "ожидает")
                     added += 1
             self._log(
                 f"Добавлено файлов: {added}."
                 + (f" Пропущено: {skipped}." if skipped else "")
+                + (
+                    f" Восстановлено сохранённых черновиков: {restored}."
+                    if restored
+                    else ""
+                )
             )
             self._set_status(f"Выбрано файлов: {len(self.inputs)}.")
             if added and self.file_list.GetFirstSelected() < 0:
@@ -1197,6 +1347,10 @@ def main(argv: list[str] | None = None) -> int:
                     and self.inputs[row] in self.edited_documents
                 ):
                     self.file_list.SetItem(row, 1, "готово (исправленный текст)")
+                    if not remove_draft(self.inputs[row]):
+                        self._log(
+                            "    предупреждение: не удалось удалить сохранённый черновик"
+                        )
             if result.ok:
                 self._log(f"[{index}/{total}] {result.input_path.name}: {result.message}")
                 if result.brf_path:

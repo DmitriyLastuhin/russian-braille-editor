@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+import threading
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .models import Block
@@ -45,7 +47,12 @@ def _add(
     issues.append(Issue(index, message, start, end, word))
 
 
-def check_blocks(blocks: list[Block]) -> list[Issue]:
+def check_blocks(
+    blocks: list[Block],
+    *,
+    progress: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> list[Issue]:
     """Find likely typos and leftovers that can be checked without a dictionary.
 
     These are hints, not automatic corrections: the editor always shows them
@@ -54,6 +61,10 @@ def check_blocks(blocks: list[Block]) -> list[Issue]:
 
     issues: list[Issue] = []
     for index, block in enumerate(blocks):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        if progress is not None and index % 100 == 0:
+            progress(index, len(blocks))
         text = block.text
         if not text:
             _add(issues, index, "пустой абзац")
@@ -128,17 +139,26 @@ def check_blocks(blocks: list[Block]) -> list[Issue]:
             if match.start() > 0 and text[: match.start()].strip():
                 _add(issues, index, "маркер списка внутри абзаца", match.start(), match.end())
 
+    if progress is not None and not (cancel_event is not None and cancel_event.is_set()):
+        progress(len(blocks), len(blocks))
     return issues
 
 
 def check_spelling(
     blocks: list[Block],
     checker: RussianSpellchecker,
+    *,
+    progress: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> list[Issue]:
     """Report words not known to the Russian orthographic dictionaries."""
 
     issues: list[Issue] = []
     for index, block in enumerate(blocks):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        if progress is not None and index % 100 == 0:
+            progress(index, len(blocks))
         for match in RUSSIAN_WORD_RE.finditer(block.text):
             word = match.group(0)
             if len(word) < 2 or word.isupper():
@@ -152,4 +172,6 @@ def check_spelling(
                     match.end(),
                     word=word,
                 )
+    if progress is not None and not (cancel_event is not None and cancel_event.is_set()):
+        progress(len(blocks), len(blocks))
     return issues

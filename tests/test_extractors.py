@@ -35,6 +35,37 @@ def test_docx_paragraph_text_skips_nested_textbox_paragraphs():
     assert spans == []
 
 
+def test_docx_textbox_content_is_added_once_after_host_paragraph(tmp_path):
+    from docx import Document
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    from brf_converter.extractors.docx import extract_docx
+
+    doc = Document()
+    element = parse_xml(
+        f'<w:p {nsdecls("w")} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<w:r><w:t>Основной абзац.</w:t></w:r>'
+        '<w:r><mc:AlternateContent>'
+        '<mc:Choice Requires="wps"><w:drawing><w:txbxContent><w:p>'
+        '<w:r><w:t>Текст плавающей надписи.</w:t></w:r>'
+        '</w:p></w:txbxContent></w:drawing></mc:Choice>'
+        '<mc:Fallback><w:pict><w:txbxContent><w:p>'
+        '<w:r><w:t>Текст плавающей надписи.</w:t></w:r>'
+        '</w:p></w:txbxContent></w:pict></mc:Fallback>'
+        '</mc:AlternateContent></w:r>'
+        '</w:p>'
+    )
+    doc.element.body.append(element)
+    path = tmp_path / "textbox.docx"
+    doc.save(path)
+    extracted = extract_docx(path)
+    assert [block.text for block in extracted.blocks] == [
+        "Основной абзац.",
+        "Текст плавающей надписи.",
+    ]
+    assert extracted.warnings == []
+
+
 def kinds(ex):
     return [b.kind for b in ex.blocks]
 
