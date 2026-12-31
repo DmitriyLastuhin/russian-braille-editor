@@ -273,22 +273,35 @@ def convert_many(
     cancel_event: threading.Event | None = None,
     progress=None,
     prepared_blocks: dict[Path, tuple[list[Block], list[str]]] | None = None,
+    relative_dirs: dict[Path, Path] | None = None,
 ) -> list[ConversionResult]:
     results: list[ConversionResult] = []
+    base_output = Path(output_dir).expanduser().resolve() if output_dir is not None else None
     for index, path in enumerate(paths, 1):
         if cancel_event is not None and cancel_event.is_set():
             break
         try:
+            resolved = Path(path).expanduser().resolve()
             prepared = None
             if prepared_blocks is not None:
-                prepared = prepared_blocks.get(Path(path).expanduser().resolve())
+                prepared = prepared_blocks.get(resolved)
+            item_output = output_dir
+            if relative_dirs is not None and base_output is not None:
+                relative = relative_dirs.get(resolved)
+                if relative is not None:
+                    relative = Path(relative)
+                    if relative.is_absolute() or ".." in relative.parts:
+                        raise ConversionError(
+                            "недопустимый относительный путь папки результата"
+                        )
+                    item_output = base_output / relative
             if prepared is None:
-                result = convert_file(path, output_dir, options=options)
+                result = convert_file(path, item_output, options=options)
             else:
                 prepared_list, prepared_warnings = prepared
                 result = convert_file(
                     path,
-                    output_dir,
+                    item_output,
                     options=options,
                     prepared_blocks=prepared_list,
                     prepared_warnings=prepared_warnings,

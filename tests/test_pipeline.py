@@ -286,6 +286,44 @@ def test_convert_many_uses_matching_prepared_blocks(tmp_path):
     assert clean.startswith("Новый первый абзац.\n")
 
 
+def test_convert_many_preserves_nested_output_structure(tmp_path):
+    source_root = tmp_path / "Книги"
+    nested = source_root / "Роман" / "Глава 1"
+    nested.mkdir(parents=True)
+    source = nested / "Том 1.txt"
+    source.write_text("Текст главы.\n", encoding="utf-8")
+    output = tmp_path / "Готово"
+    options = ConversionOptions(table_of_contents=False, page_numbers=False)
+    results = convert_many(
+        [source],
+        output,
+        options=options,
+        relative_dirs={source.resolve(): Path("Книги") / "Роман" / "Глава 1"},
+    )
+    assert results[0].ok
+    expected_dir = output / "Книги" / "Роман" / "Глава 1"
+    assert results[0].brf_path == expected_dir / "Том 1-braille.brf"
+    assert results[0].text_path == expected_dir / "Том 1-text.txt"
+    assert results[0].emotion_path == expected_dir / "Том 1-emotion.txt"
+    assert all(p.exists() for p in (
+        results[0].brf_path,
+        results[0].text_path,
+        results[0].emotion_path,
+    ))
+
+
+def test_convert_many_rejects_parent_traversal_in_relative_dirs(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    results = convert_many(
+        [source],
+        tmp_path / "out",
+        options=ConversionOptions(table_of_contents=False, page_numbers=False),
+        relative_dirs={source.resolve(): Path("..") / "outside"},
+    )
+    assert not results[0].ok
+    assert "относительный путь" in results[0].message
+
+
 def test_overwrite_uses_same_name(tmp_path):
     source = factory.make_txt(tmp_path / "book.txt")
     first = convert_file(source, tmp_path / "out")

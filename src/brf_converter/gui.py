@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import __version__
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
+from .folder_layout import output_subdir, unique_folder_label
 from .models import Block, ConversionError, ConversionOptions, ConversionResult
 from .paths import app_icon_path, resource_root
 from .pipeline import convert_many, prepare_blocks
@@ -468,6 +469,8 @@ def main(argv: list[str] | None = None) -> int:
             self.cancel_event = threading.Event()
             self._done_indices: set[int] = set()
             self.edited_documents: dict[Path, tuple[list[Block], list[str]]] = {}
+            self.output_subdirs: dict[Path, Path] = {}
+            self._folder_labels: set[str] = set()
             self._out_dir = Path.home() / "Documents" / "BRF Converter"
             icon = app_icon_path()
             if icon.is_file():
@@ -891,6 +894,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     skipped += 1
                     continue
+                accepted: list[Path] = []
                 for candidate in candidates:
                     if candidate in self.inputs:
                         continue
@@ -900,6 +904,17 @@ def main(argv: list[str] | None = None) -> int:
                         except Exception:
                             skipped += 1
                             continue
+                    accepted.append(candidate)
+                if not accepted:
+                    continue
+                if path.is_dir():
+                    label = unique_folder_label(path, self._folder_labels)
+                    self._folder_labels.add(label)
+                    for candidate in accepted:
+                        self.output_subdirs[candidate] = output_subdir(
+                            path, candidate, label
+                        )
+                for candidate in accepted:
                     self.inputs.append(candidate)
                     row = self.file_list.InsertItem(self.file_list.GetItemCount(), str(candidate))
                     self.file_list.SetItem(row, 1, "ожидает")
@@ -919,6 +934,8 @@ def main(argv: list[str] | None = None) -> int:
             self.inputs.clear()
             self.file_list.DeleteAllItems()
             self.edited_documents.clear()
+            self.output_subdirs.clear()
+            self._folder_labels.clear()
             self._set_status("Файлы не выбраны.")
             self.gauge.SetValue(0)
             self._log("Список файлов очищен.")
@@ -1080,13 +1097,16 @@ def main(argv: list[str] | None = None) -> int:
             self._apply_idle_state()
             inputs = list(self.inputs)
             prepared = dict(self.edited_documents)
+            relative_dirs = dict(self.output_subdirs)
             threading.Thread(
                 target=self._worker,
-                args=(inputs, self._out_dir, options, prepared),
+                args=(inputs, self._out_dir, options, prepared, relative_dirs),
                 daemon=True,
             ).start()
 
-        def _worker(self, inputs, out_dir, options, prepared=None) -> None:
+        def _worker(
+            self, inputs, out_dir, options, prepared=None, relative_dirs=None
+        ) -> None:
             try:
                 results = convert_many(
                     inputs,
@@ -1095,6 +1115,7 @@ def main(argv: list[str] | None = None) -> int:
                     cancel_event=self.cancel_event,
                     progress=lambda i, n, r: wx.CallAfter(self._on_result, i, n, r),
                     prepared_blocks=prepared,
+                    relative_dirs=relative_dirs,
                 )
                 wx.CallAfter(self._finish, results)
             except Exception as exc:  # unexpected bug; still report instead of freezing

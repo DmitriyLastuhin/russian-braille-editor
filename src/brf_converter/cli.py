@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import __version__
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
+from .folder_layout import output_subdir, unique_folder_label
 from .models import ConversionError, ConversionOptions
 from .pipeline import convert_many
 
@@ -18,18 +19,32 @@ def _configure_console() -> None:
             pass
 
 
-def _expand_inputs(inputs: list[str]) -> list[Path]:
+def _expand_inputs(
+    inputs: list[str],
+    relative_dirs: dict[Path, Path] | None = None,
+) -> list[Path]:
     result: list[Path] = []
+    used_labels: set[str] = set()
     for raw in inputs:
         path = Path(raw).expanduser()
         if path.is_dir():
-            for child in sorted(path.rglob("*")):
+            root = path.resolve()
+            label = unique_folder_label(root, used_labels)
+            found = False
+            for child in sorted(root.rglob("*")):
                 if child.is_file():
                     try:
                         detect_format(child)
                     except Exception:
                         continue
                     result.append(child)
+                    found = True
+                    if relative_dirs is not None:
+                        relative_dirs[child.resolve()] = output_subdir(
+                            root, child, label
+                        )
+            if found:
+                used_labels.add(label)
         else:
             result.append(path)
     return result
@@ -92,7 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     if not 3 <= args.lines_per_page <= 200:
         print("Ошибка: число строк на странице должно быть от 3 до 200", file=sys.stderr)
         return 2
-    paths = _expand_inputs(args.inputs)
+    relative_dirs: dict[Path, Path] = {}
+    paths = _expand_inputs(args.inputs, relative_dirs)
     if not paths:
         print("Не найдено входных файлов.", file=sys.stderr)
         return 2
@@ -127,7 +143,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"{prefix} ОШИБКА: {result.input_path.name}: {result.message}", file=sys.stderr)
 
-    results = convert_many(paths, args.output_dir, options=opts, progress=progress)
+    results = convert_many(
+        paths,
+        args.output_dir,
+        options=opts,
+        progress=progress,
+        relative_dirs=relative_dirs or None,
+    )
     failed = sum(1 for result in results if not result.ok)
     print(f"\nГотово: {len(results) - failed} из {len(results)}; ошибок: {failed}.")
     return 0 if failed == 0 else 1
