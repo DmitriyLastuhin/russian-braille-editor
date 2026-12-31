@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from brf_converter.braille_transcode import (
+    ENCODING_BRF,
+    ENCODING_UNICODE,
+    BrailleTranscodeError,
+    brf_to_cells,
+    cells_to_brf,
+    convert_cells,
+    expand_inputs,
+    transcode_file,
+    transcode_many,
+    unicode_to_cells,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLES = ROOT / "samples"
+
+
+def _unicode_sample() -> str:
+    return (SAMPLES / "unicode-check" / "03-formatted-book.txt").read_text(encoding="utf-8")
+
+
+def _brf_sample() -> str:
+    return (
+        (SAMPLES / "brf-pilot-formatting.brf")
+        .read_bytes()
+        .decode("ascii")
+        .replace("\r\n", "\n")
+    )
+
+
+def test_unicode_book_sample_converts_to_exact_brf_sample():
+    source = _unicode_sample()
+    result, warnings = convert_cells(source, ENCODING_UNICODE, ENCODING_BRF)
+    assert warnings == []
+    assert result == _brf_sample()
+
+
+def test_brf_book_sample_converts_to_unicode_sample():
+    source = _brf_sample()
+    result, warnings = convert_cells(source, ENCODING_BRF, ENCODING_UNICODE)
+    assert warnings == []
+    assert result == _unicode_sample()
+
+
+def test_round_trip_is_stable():
+    brf = "HELLO , WORLD !"
+    cells = brf_to_cells(brf)
+    assert cells.startswith("\u2813")  # H = dots 125
+    back, warnings = cells_to_brf(cells)
+    assert back == brf and warnings == []
+
+
+def test_lowercase_brf_letters_are_accepted_as_aliases():
+    assert brf_to_cells("hello") == brf_to_cells("HELLO")
+
+
+def test_ordinary_space_in_unicode_is_a_blank_cell():
+    assert unicode_to_cells("\u2801 \u2809") == "\u2801\u2800\u2809"
+    converted, _ = cells_to_brf("\u2801\u2800\u2809")
+    assert converted == "A C"
+
+
+def test_eight_dot_cells_are_reduced_to_six_dot_with_warning():
+    converted, warnings = cells_to_brf("\u28c1")  # dots 1, 7, 8
+    assert converted == "A"
+    assert warnings and "1" in warnings[0] and "7" in warnings[0] and "8" in warnings[0]
+
+
+def test_line_breaks_and_page_breaks_are_preserved():
+    text = "A\r\nB\fC"
+    converted, _ = convert_cells(text, ENCODING_BRF, ENCODING_UNICODE)
+    assert converted == "\u2801\r\n\u2803\f\u2809"
+
+
+def test_unicode_with_ordinary_text_is_rejected_with_position():
+    with pytest.raises(BrailleTranscodeError) as error:
+        unicode_to_cells("\u2801\nПривет")
+    message = str(error.value)
+    assert "строка 2" in message and "Привет"[:1] in message
+
+
+def test_brf_with_cyrillic_is_rejected():
+    with pytest.raises(BrailleTranscodeError) as error:
+        brf_to_cells("HELLO\nПривет")
+    assert "строка 2" in str(error.value)
+    assert "U+041F" in str(error.value)
+
+
+def test_tab_is_rejected_in_unicode_braille():
+    with pytest.raises(BrailleTranscodeError):
+        unicode_to_cells("\u2801\t\u2803")
+
+
+def test_same_source_and_target_is_rejected():
+    with pytest.raises(BrailleTranscodeError):
+        convert_cells("A", ENCODING_BRF, ENCODING_BRF)
+
+
+def test_unknown_encoding_is_rejected():
+    with pytest.raises(BrailleTranscodeError):
+        convert_cells("A", ENCODING_BRF, "eurobraille")
+
+
+def test_empty_file_is_rejected():
+    with pytest.raises(BrailleTranscodeError):
+        convert_cells("", ENCODING_UNICODE, ENCODING_BRF)
+
+
+def test_transcode_file_writes_utf8_unicode_or_ascii_brf(tmp_path):
+    source = tmp_path / "book.txt"
+    source.write_bytes("\u2801\u2809\n".encode("utf-8"))
+    result = transcode_file(source, tmp_path / "out", source=ENCODING_UNICODE, target=ENCODING_BRF)
+    assert result.ok and result.output_path.name == "book-braille.brf"
+    assert result.output_path.read_bytes() == b"AC\n"
+
+    result2 = transcode_file(result.output_path, tmp_path / "out2", source=ENCODING_BRF, target=ENCODING_UNICODE)
+    assert result2.output_path.read_bytes() == "\u2801\u2809\n".encode("utf-8")
+    assert not result2.output_path.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_second_conversion_gets_unique_name_and_overwrite_reuses_it(tmp_path):
+    source = tmp_path / "book.txt"
+    source.write_text("\u2801\n", encoding="utf-8")
+    first = transcode_file(source, tmp_path, source=ENCODING_UNICODE, target=ENCODING_BRF)
+    second = transcode_file(source, tmp_path, source=ENCODING_UNICODE, target=ENCODING_BRF)
+    assert first.output_path.name == "book-braille.brf"
+    assert second.output_path.name == "book-braille (2).brf"
+    third = transcode_file(
+        source, tmp_path, source=ENCODING_UNICODE, target=ENCODING_BRF, overwrite=True
+    )
+    assert third.output_path == first.output_path
+
+
+def test_utf8_bom_and_utf16_unicode_are_read(tmp_path):
+    utf8 = tmp_path / "bom.txt"
+    utf8.write_bytes(b"\xef\xbb\xbf" + "\u2801".encode("utf-8"))
+    result = transcode_file(utf8, tmp_path, source=ENCODING_UNICODE, target=ENCODING_BRF)
+    assert result.output_path.read_bytes() == b"A"
+
+    utf16 = tmp_path / "wide.txt"
+    utf16.write_bytes("\u2801".encode("utf-16"))
+    result = transcode_file(utf16, tmp_path, source=ENCODING_UNICODE, target=ENCODING_BRF)
+    assert result.output_path.read_bytes() == b"A"
+
+
+def test_brf_must_be_ascii(tmp_path):
+    source = tmp_path / "broken.brf"
+    source.write_bytes("AБC".encode("cp1251"))
+    with pytest.raises(BrailleTranscodeError) as error:
+        transcode_file(source, tmp_path, source=ENCODING_BRF, target=ENCODING_UNICODE)
+    assert "ASCII" in str(error.value)
+
+
+def test_many_continues_after_error_and_reports_progress(tmp_path):
+    good = tmp_path / "good.txt"
+    good.write_text("\u2801\n", encoding="utf-8")
+    bad = tmp_path / "bad.txt"
+    bad.write_text("обычный текст\n", encoding="utf-8")
+    calls = []
+    results = transcode_many(
+        [good, bad],
+        tmp_path / "out",
+        source=ENCODING_UNICODE,
+        target=ENCODING_BRF,
+        progress=lambda i, n, r: calls.append((i, n, r.ok)),
+    )
+    assert [(i, n) for i, n, _ in calls] == [(1, 2), (2, 2)]
+    assert [r.ok for r in results] == [True, False]
+    assert results[1].message and "строка 1" in results[1].message
+    assert (tmp_path / "out" / "good-braille.brf").is_file()
+
+
+def test_expand_inputs_takes_top_level_files_of_a_folder(tmp_path):
+    (tmp_path / "a.brf").write_bytes(b"A")
+    (tmp_path / "b.txt").write_text("\u2801", encoding="utf-8")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "c.brf").write_bytes(b"C")
+    assert [p.name for p in expand_inputs([tmp_path])] == ["a.brf", "b.txt"]
+
+
+def test_cli_braille_source_defaults_to_opposite_target(tmp_path, capsys):
+    from brf_converter.cli import main
+
+    source = tmp_path / "book.txt"
+    source.write_bytes("\u2801\u2809\n".encode("utf-8"))
+    out = tmp_path / "out"
+    code = main([str(source), "-o", str(out), "--braille-source", "unicode"])
+    assert code == 0
+    assert (out / "book-braille.brf").read_bytes() == b"AC\n"
+    printed = capsys.readouterr().out
+    assert "1 из 1" in printed
+
+
+def test_cli_braille_mode_reports_failures_and_rejects_same_encoding(tmp_path, capsys):
+    from brf_converter.cli import main
+
+    bad = tmp_path / "bad.txt"
+    bad.write_text("обычный текст", encoding="utf-8")
+    code = main([str(bad), "-o", str(tmp_path / "out"), "--braille-source", "unicode"])
+    assert code == 1
+    assert "ОШИБКА" in capsys.readouterr().err
+
+    code = main(
+        [str(bad), "--braille-source", "brf", "--braille-target", "brf"]
+    )
+    assert code == 2
+    assert "совпадают" in capsys.readouterr().err

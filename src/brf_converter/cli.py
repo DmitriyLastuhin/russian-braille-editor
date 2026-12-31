@@ -5,6 +5,12 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .braille_transcode import (
+    ENCODING_BRF,
+    ENCODING_UNICODE,
+    expand_inputs as expand_braille_inputs,
+    transcode_many,
+)
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
 from .folder_layout import output_subdir, unique_folder_label
 from .models import ConversionError, ConversionOptions
@@ -91,6 +97,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-hyphenation", action="store_true",
         help="не переносить слова по словарю (разрывать только по границе строки)",
     )
+    p.add_argument(
+        "--braille-source",
+        choices=[ENCODING_UNICODE, ENCODING_BRF],
+        help=(
+            "входные файлы — уже готовый Брайль: unicode (Braille Unicode) "
+            "или brf (Braille ASCII); документы при этом не разбираются"
+        ),
+    )
+    p.add_argument(
+        "--braille-target",
+        choices=[ENCODING_UNICODE, ENCODING_BRF],
+        help=(
+            "во что перекодировать готовый Брайль; по умолчанию — "
+            "в противоположную из unicode/brf"
+        ),
+    )
     p.add_argument("--version", action="version", version="%(prog)s " + __version__)
     return p
 
@@ -98,6 +120,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     _configure_console()
     args = build_parser().parse_args(argv)
+    if args.braille_source:
+        return _run_braille_transcode(args)
+    if args.braille_target:
+        print(
+            "Ошибка: --braille-target используется только вместе с --braille-source",
+            file=sys.stderr,
+        )
+        return 2
     if not 10 <= args.width <= 80:
         print("Ошибка: ширина должна быть от 10 до 80 ячеек", file=sys.stderr)
         return 2
@@ -149,6 +179,49 @@ def main(argv: list[str] | None = None) -> int:
         options=opts,
         progress=progress,
         relative_dirs=relative_dirs or None,
+    )
+    failed = sum(1 for result in results if not result.ok)
+    print(f"\nГотово: {len(results) - failed} из {len(results)}; ошибок: {failed}.")
+    return 0 if failed == 0 else 1
+
+
+def _run_braille_transcode(args) -> int:
+    """Перекодировать готовые брайлевские файлы, не трогая обычную вёрстку."""
+
+    source = args.braille_source
+    target = args.braille_target
+    if not target:
+        target = ENCODING_BRF if source == ENCODING_UNICODE else ENCODING_UNICODE
+    if target == source:
+        print(
+            "Ошибка: исходная и выходная кодировки совпадают — выберите другую",
+            file=sys.stderr,
+        )
+        return 2
+    paths = expand_braille_inputs(args.inputs)
+    if not paths:
+        print("Не найдено входных файлов.", file=sys.stderr)
+        return 2
+
+    def progress(index: int, total: int, result) -> None:
+        prefix = f"[{index}/{total}]"
+        if result.ok:
+            print(f"{prefix} OK: {result.input_path.name} -> {result.output_path}")
+            for warning in result.warnings:
+                print(f"    предупреждение: {warning}")
+        else:
+            print(
+                f"{prefix} ОШИБКА: {result.input_path.name}: {result.message}",
+                file=sys.stderr,
+            )
+
+    results = transcode_many(
+        paths,
+        args.output_dir,
+        source=source,
+        target=target,
+        overwrite=args.overwrite,
+        progress=progress,
     )
     failed = sum(1 for result in results if not result.ok)
     print(f"\nГотово: {len(results) - failed} из {len(results)}; ошибок: {failed}.")

@@ -1,0 +1,385 @@
+"""Перекодировка готовых брайлевских файлов.
+
+Обычный путь конвертора читает печатный документ и сам расставляет Брайль.
+Здесь наоборот: файл уже состоит из брайлевских клеток, и его нужно перевести
+из одной кодировки в другую.  Сейчас поддержаны Braille Unicode и стандартный
+BRF (Braille ASCII, США), которые описываются таблицами liblouis из комплекта.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+from .models import ConversionError
+from .paths import liblouis_tables
+
+
+class BrailleTranscodeError(ConversionError):
+    """Понятная пользователю ошибка перекодировки готового Брайля."""
+
+
+ENCODING_UNICODE = "unicode"
+ENCODING_BRF = "brf"
+
+SOURCE_CHOICES: tuple[tuple[str, str], ...] = (
+    (ENCODING_UNICODE, "Braille Unicode (8 точек)"),
+    (ENCODING_BRF, "BRF — Braille ASCII (США, 6 точек)"),
+)
+
+TARGET_CHOICES: tuple[tuple[str, str], ...] = (
+    (ENCODING_BRF, "BRF для Braille eMotion — Braille ASCII, США"),
+    (ENCODING_UNICODE, "Braille Unicode (8 точек)"),
+)
+
+_BRL_FIRST = 0x2800
+_BRL_LAST = 0x28FF
+
+
+@dataclass(slots=True)
+class BrailleTranscodeResult:
+    """Результат перекодировки одного файла."""
+
+    input_path: Path
+    ok: bool
+    output_path: Path | None = None
+    message: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+
+def _display_token(token: str) -> str:
+    """Развернуть управляющие последовательности таблицы liblouis."""
+
+    if token == "\\s":
+        return " "
+    if token.startswith("\\x") and len(token) > 2:
+        return chr(int(token[2:], 16))
+    if "\\" not in token:
+        return token
+    result: list[str] = []
+    index = 0
+    while index < len(token):
+        if token[index] == "\\" and index + 1 < len(token):
+            result.append(token[index + 1])
+            index += 2
+        else:
+            result.append(token[index])
+            index += 1
+    return "".join(result)
+
+
+@lru_cache(maxsize=1)
+def _brf_tables() -> tuple[dict[str, int], dict[int, str]]:
+    """Прочитать таблицу Braille ASCII из поставки liblouis.
+
+    Таблица задаёт соответствие знака печатному символу BRF и маске точек.
+    Строчные латинские буквы не входят в стандартный Braille ASCII, но
+    некоторые программы пишут их вместо заглавных; считаем их синонимами.
+    """
+
+    table = liblouis_tables() / "en-us-brf.dis"
+    try:
+        text = table.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise BrailleTranscodeError(f"не найдена таблица Braille ASCII: {table}") from exc
+
+    char_to_mask: dict[str, int] = {}
+    mask_to_char: dict[int, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line.startswith("display "):
+            continue
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        char = _display_token(parts[1])
+        digits = parts[2]
+        if not digits.isdigit():
+            continue
+        mask = 0
+        for digit in digits:
+            number = int(digit)
+            if number == 0:
+                continue
+            if not 1 <= number <= 8:
+                break
+            mask |= 1 << (number - 1)
+        else:
+            char_to_mask[char] = mask
+            mask_to_char.setdefault(mask, char)
+
+    if len(mask_to_char) < 64 or 0 not in mask_to_char:
+        raise BrailleTranscodeError(
+            "таблица Braille ASCII в комплекте неполна: ожидалось 64 клетки"
+        )
+    for offset in range(26):
+        upper = chr(ord("A") + offset)
+        lower = chr(ord("a") + offset)
+        if upper in char_to_mask:
+            char_to_mask.setdefault(lower, char_to_mask[upper])
+    return char_to_mask, mask_to_char
+
+
+def _describe_position(text: str, index: int) -> str:
+    line = text.count("\n", 0, index) + 1
+    start = text.rfind("\n", 0, index) + 1
+    column = index - start + 1
+    return f"строка {line}, позиция {column}"
+
+
+def _unknown_character(text: str, index: int, char: str, source: str) -> BrailleTranscodeError:
+    shown = char if char.isprintable() else f"U+{ord(char):04X}"
+    if len(shown) > 1 and shown.startswith("U+"):
+        what = shown
+    else:
+        what = f"«{shown}» (U+{ord(char):04X})"
+    if source == ENCODING_UNICODE:
+        return BrailleTranscodeError(
+            "файл не является готовым Braille Unicode: "
+            f"{_describe_position(text, index)} найден обычный символ {what}"
+        )
+    return BrailleTranscodeError(
+        "в BRF найдено недопустимое для Braille ASCII: "
+        f"{_describe_position(text, index)} символ {what}"
+    )
+
+
+def unicode_to_cells(text: str) -> str:
+    """Проверить текст Braille Unicode и вернуть строку из клеток U+28xx.
+
+    Помимо клеток разрешены переводы строк, разрыв страницы и обычный пробел
+    (он считается пустой брайлевской клеткой).  Остальное — ошибка.
+    """
+
+    result: list[str] = []
+    for index, char in enumerate(text):
+        code = ord(char)
+        if _BRL_FIRST <= code <= _BRL_LAST:
+            result.append(char)
+        elif char in " \r\n\f":
+            result.append("\u2800" if char == " " else char)
+        elif char == "\t":
+            raise BrailleTranscodeError(
+                "в Braille Unicode найден знак табуляции: "
+                f"{_describe_position(text, index)}; замените его пробелами или клетками"
+            )
+        else:
+            raise _unknown_character(text, index, char, ENCODING_UNICODE)
+    return "".join(result)
+
+
+def brf_to_cells(text: str) -> str:
+    """Перевести символы Braille ASCII в клетки Unicode."""
+
+    char_to_mask, _ = _brf_tables()
+    result: list[str] = []
+    for index, char in enumerate(text):
+        if char in "\r\n\f":
+            result.append(char)
+            continue
+        mask = char_to_mask.get(char)
+        if mask is None:
+            raise _unknown_character(text, index, char, ENCODING_BRF)
+        result.append(chr(_BRL_FIRST + mask))
+    return "".join(result)
+
+
+def cells_to_unicode(cells: str) -> str:
+    """Вернуть текст Braille Unicode; пустые клетки остаются U+2800."""
+
+    return cells
+
+
+def cells_to_brf(cells: str) -> tuple[str, list[str]]:
+    """Перевести клетки в Braille ASCII.
+
+    В шеститочечный BRF нельзя перенести точки 7 и 8: они снимаются, как это
+    делают другие конверторы кодировок.  Если такие клетки были, возвращается
+    предупреждение.
+    """
+
+    _, mask_to_char = _brf_tables()
+    result: list[str] = []
+    lowered = 0
+    for index, char in enumerate(cells):
+        if char in "\r\n\f":
+            result.append(char)
+            continue
+        code = ord(char)
+        if not _BRL_FIRST <= code <= _BRL_LAST:
+            raise BrailleTranscodeError(
+                "во внутреннем тексте перекодировки найден неожиданный символ "
+                f"{_describe_position(cells, index)}: {ord(char):04X}"
+            )
+        mask = code - _BRL_FIRST
+        six = mask & 0x3F
+        if six != mask:
+            lowered += 1
+        char = mask_to_char.get(six)
+        if char is None:
+            raise BrailleTranscodeError(
+                "для клетки с точками " + str(mask) + " в Braille ASCII нет символа"
+            )
+        result.append(char)
+    warnings: list[str] = []
+    if lowered:
+        warnings.append(
+            f"точки 7 и 8 не передаются в BRF: сняты у {lowered} клеток"
+        )
+    return "".join(result), warnings
+
+
+def convert_cells(text: str, source: str, target: str) -> tuple[str, list[str]]:
+    """Перекодировать текст из одной поддерживаемой кодировки в другую."""
+
+    if source not in {item[0] for item in SOURCE_CHOICES}:
+        raise BrailleTranscodeError(f"неизвестная исходная кодировка: {source}")
+    if target not in {item[0] for item in TARGET_CHOICES}:
+        raise BrailleTranscodeError(f"неизвестная выходная кодировка: {target}")
+    if source == target:
+        raise BrailleTranscodeError(
+            "исходная и выходная кодировки совпадают — выберите другую"
+        )
+    if source == ENCODING_UNICODE:
+        cells = unicode_to_cells(text)
+    else:
+        cells = brf_to_cells(text)
+    if not cells:
+        raise BrailleTranscodeError("файл не содержит брайлевских знаков")
+    if target == ENCODING_BRF:
+        return cells_to_brf(cells)
+    return cells_to_unicode(cells), []
+
+
+def _decode_input(data: bytes, source: str) -> str:
+    if source == ENCODING_UNICODE:
+        try:
+            return data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            pass
+        for bom, encoding in (
+            (b"\xff\xfe\x00\x00", "utf-32"),
+            (b"\x00\x00\xfe\xff", "utf-32"),
+            (b"\xff\xfe", "utf-16"),
+            (b"\xfe\xff", "utf-16"),
+        ):
+            if data.startswith(bom):
+                try:
+                    return data.decode(encoding)
+                except UnicodeDecodeError:
+                    break
+        raise BrailleTranscodeError(
+            "Braille Unicode нужно сохранять в UTF-8 (можно с BOM) или UTF-16"
+        )
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    try:
+        return data.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise BrailleTranscodeError(
+            "BRF (Braille ASCII) должен содержать только символы ASCII; "
+            f"встретился байт 0x{data[exc.start]:02X} в позиции {exc.start + 1}"
+        ) from exc
+
+
+def _output_path(input_path: Path, output_dir: Path, target: str, overwrite: bool) -> Path:
+    suffix = ".brf" if target == ENCODING_BRF else ".txt"
+    middle = "-braille" if target == ENCODING_BRF else "-unicode"
+    candidate = output_dir / f"{input_path.stem}{middle}{suffix}"
+    if overwrite or not candidate.exists():
+        return candidate
+    for number in range(2, 10000):
+        alternative = output_dir / f"{input_path.stem}{middle} ({number}){suffix}"
+        if not alternative.exists():
+            return alternative
+    raise BrailleTranscodeError("не удалось подобрать свободное имя для результата")
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_bytes(data)
+    temp.replace(path)
+
+
+def transcode_file(
+    input_path: str | Path,
+    output_dir: str | Path | None = None,
+    *,
+    source: str,
+    target: str,
+    overwrite: bool = False,
+) -> BrailleTranscodeResult:
+    """Перекодировать один готовый брайлевский файл."""
+
+    src = Path(input_path).expanduser().resolve()
+    if not src.is_file():
+        raise BrailleTranscodeError(f"файл не найден: {src}")
+    out_dir = (
+        Path(output_dir).expanduser().resolve() if output_dir else src.parent
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    text = _decode_input(src.read_bytes(), source)
+    converted, warnings = convert_cells(text, source, target)
+    out_path = _output_path(src, out_dir, target, overwrite)
+    _write_atomic(out_path, converted.encode("utf-8" if target == ENCODING_UNICODE else "ascii"))
+    cells = sum(1 for char in text if _BRL_FIRST <= ord(char) <= _BRL_LAST)
+    if source == ENCODING_BRF:
+        cells = sum(1 for char in text if char not in "\r\n\f")
+    return BrailleTranscodeResult(
+        input_path=src,
+        ok=True,
+        output_path=out_path,
+        message=f"готово: {cells} знаков → {out_path.name}",
+        warnings=list(warnings),
+    )
+
+
+def transcode_many(
+    paths: list[str | Path],
+    output_dir: str | Path | None,
+    *,
+    source: str,
+    target: str,
+    overwrite: bool = False,
+    cancel_event: threading.Event | None = None,
+    progress=None,
+) -> list[BrailleTranscodeResult]:
+    """Перекодировать несколько файлов; ошибка одного не останавливает остальные."""
+
+    results: list[BrailleTranscodeResult] = []
+    for index, raw in enumerate(paths, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        try:
+            result = transcode_file(
+                raw, output_dir, source=source, target=target, overwrite=overwrite
+            )
+        except BrailleTranscodeError as exc:
+            result = BrailleTranscodeResult(input_path=Path(raw), ok=False, message=str(exc))
+        except OSError as exc:
+            result = BrailleTranscodeResult(
+                input_path=Path(raw), ok=False, message=f"ошибка файловой системы: {exc}"
+            )
+        results.append(result)
+        if progress is not None:
+            progress(index, len(paths), result)
+    return results
+
+
+def expand_inputs(inputs: list[str | Path]) -> list[Path]:
+    """Развернуть папки: берутся все файлы верхнего уровня выбранной папки."""
+
+    result: list[Path] = []
+    for raw in inputs:
+        path = Path(raw).expanduser()
+        if path.is_dir():
+            result.extend(
+                sorted(child for child in path.iterdir() if child.is_file())
+            )
+        else:
+            result.append(path)
+    return result

@@ -916,11 +916,13 @@ def main(argv: list[str] | None = None) -> int:
             file_menu = wx.Menu()
             self.id_add_files = wx.NewIdRef()
             self.id_add_folder = wx.NewIdRef()
+            self.id_transcode = wx.NewIdRef()
             self.id_exit = wx.NewIdRef()
             self.id_help = wx.NewIdRef()
             self.id_about = wx.NewIdRef()
             file_menu.Append(self.id_add_files, "Добавить файлы…\tCtrl+O")
             file_menu.Append(self.id_add_folder, "Добавить папку…\tCtrl+Shift+O")
+            file_menu.Append(self.id_transcode, "Перекодировать готовый Брайль…")
             file_menu.AppendSeparator()
             file_menu.Append(self.id_exit, "Выход")
             help_menu = wx.Menu()
@@ -939,6 +941,7 @@ def main(argv: list[str] | None = None) -> int:
                 pass
             self.Bind(wx.EVT_MENU, lambda e: self._choose_files(), id=self.id_add_files)
             self.Bind(wx.EVT_MENU, lambda e: self._choose_folder(), id=self.id_add_folder)
+            self.Bind(wx.EVT_MENU, lambda e: self._open_transcode(), id=self.id_transcode)
             self.Bind(wx.EVT_MENU, lambda e: self.Close(), id=self.id_exit)
             self.Bind(wx.EVT_MENU, lambda e: self._open_help(), id=self.id_help)
             self.Bind(wx.EVT_MENU, lambda e: self._about(), id=self.id_about)
@@ -1187,6 +1190,14 @@ def main(argv: list[str] | None = None) -> int:
                     self._out_dir = Path(dialog.GetPath())
                     self.output_ctrl.SetValue(str(self._out_dir))
                     self._apply_idle_state()
+
+        def _open_transcode(self) -> None:
+            if self.busy:
+                return
+            from .gui_transcode import show_transcode_dialog
+
+            raw = self.output_ctrl.GetValue().strip()
+            show_transcode_dialog(self, wx, out_dir=raw or str(self._out_dir))
 
         def _on_separator_toggle(self, event) -> None:
             self.all_separators_check.Enable(
