@@ -219,6 +219,10 @@ def render_emotion_text(blocks: list[Block], options: ConversionOptions) -> str:
         # Plain-text importers also represent bullet lines as ordinary
         # paragraphs, so remove a leading bullet glyph regardless of block kind.
         text = _BULLET_PREFIX_RE.sub("", text).strip()
+        # Merged document structures can leave bullet glyphs inside a block.
+        # eMotion turns them into stray signs, so remove every occurrence.
+        text = re.sub(r"[ \t]*[•●▪◦‣·][ \t]*", " ", text).strip()
+        text = re.sub(r"[ \t]{2,}", " ", text)
         # In Braille, commas and semicolons never have a following blank cell.
         # For a number list, however, eMotion needs a non-printing boundary to
         # end the numeric mode, emit dot 6 before the separator and start a new

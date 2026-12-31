@@ -7,6 +7,34 @@ from brf_converter.extractors.dispatch import extract_document
 from tests import factory
 
 
+def test_docx_paragraph_text_skips_nested_textbox_paragraphs():
+    from docx import Document
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    from docx.text.paragraph import Paragraph
+    from brf_converter.extractors.docx import _paragraph_text
+
+    doc = Document()
+    element = parse_xml(
+        f'<w:p {nsdecls("w")}>'
+        '<w:r><w:t>Основной текст.</w:t></w:r>'
+        '<w:r><w:drawing><w:txbxContent><w:p><w:r>'
+        '<w:t>Вложенная надпись.</w:t>'
+        '</w:r></w:p></w:txbxContent></w:drawing></w:r>'
+        '</w:p>'
+    )
+    doc.element.body.append(element)
+    paragraph = Paragraph(element, doc)
+    text, spans = _paragraph_text(
+        paragraph,
+        inline_footnotes=True,
+        footnotes={},
+        endnotes={},
+    )
+    assert text == "Основной текст."
+    assert spans == []
+
+
 def kinds(ex):
     return [b.kind for b in ex.blocks]
 

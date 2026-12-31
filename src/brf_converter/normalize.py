@@ -57,6 +57,9 @@ def normalize_inline(text: str) -> tuple[str, list[str]]:
     text = text.replace("\u00ad", "")
     for ch in _INVISIBLE:
         text = text.replace(ch, "")
+    # The black diamond is sometimes used as a list bullet in Word documents.
+    # It is not in the Russian braille table; normalize it to a standard bullet.
+    text = text.replace("♦", "• ")
 
     out: list[str] = []
     for ch in text:

@@ -36,6 +36,26 @@ def test_number_and_punctuation_notation():
     assert lines[0].startswith("W #BJBF")
 
 
+def test_translate_lines_handles_very_long_paragraph_as_one_line():
+    text = "слово " * 300
+    lines, messages = translate_lines([text])
+    assert messages == []
+    assert len(lines) == 1
+    assert len(lines[0]) > 1000
+    assert "\r" not in lines[0] and "\n" not in lines[0]
+
+
+def test_translate_lines_accepts_backslash_as_text():
+    lines, messages = translate_lines(["путь C:\\temp\\файл"])
+    assert messages == []
+    assert len(lines) == 1
+
+
+def test_diamond_bullet_is_normalized():
+    text, _ = normalize_inline("♦убедитесь, что вас поняли")
+    assert text == "• убедитесь, что вас поняли"
+
+
 def test_empty_input():
     assert translate_lines([]) == ([], [])
 
@@ -150,6 +170,13 @@ def test_emotion_text_validator_catches_problems():
     assert validate_emotion_text("привет, мир!\n") != []
     assert validate_emotion_text("\ufeffпривет\r\n") != []
     assert validate_emotion_text(" • привет\r\n") != []
+
+
+def test_emotion_text_removes_embedded_bullets():
+    blocks = [Block("paragraph", "начало • середина • конец")]
+    text = render_emotion_text(blocks, ConversionOptions())
+    assert "•" not in text
+    assert "начало середина конец" in text
 
 
 def test_emotion_text_uses_word_joiner_between_numbers():

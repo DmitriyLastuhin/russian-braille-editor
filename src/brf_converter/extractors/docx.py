@@ -139,7 +139,20 @@ def _paragraph_text(
     parts: list[str] = []
     spans: list[tuple[int, int, str]] = []
     offset = 0
-    for r_el in paragraph._p.iter(qn("w:r")):
+    top = paragraph._p
+    for r_el in top.iter(qn("w:r")):
+        # Do not absorb runs that belong to text boxes or other nested
+        # paragraphs anchored to this one.  The same text box can occur twice
+        # as a DrawingML/VML alternative, and merging it here duplicates text.
+        ancestor = r_el.getparent()
+        inside_nested_paragraph = False
+        while ancestor is not None and ancestor is not top:
+            if ancestor.tag == qn("w:p"):
+                inside_nested_paragraph = True
+                break
+            ancestor = ancestor.getparent()
+        if inside_nested_paragraph or ancestor is not top:
+            continue
         run = Run(r_el, paragraph)
         text = run.text
         style = ""

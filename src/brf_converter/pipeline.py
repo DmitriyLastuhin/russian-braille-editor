@@ -226,8 +226,9 @@ def convert_file(
             _write_atomic(emotion_path, emotion.encode("utf-8"))
             result.emotion_path = emotion_path
 
+    result.warnings = _dedupe(warnings)
     result.message = f"готово: {final_line_count} строк BRF, {len(blocks)} блоков"
-    if warnings:
+    if result.warnings:
         result.message += f", предупреждений: {len(result.warnings)}"
     return result
 
