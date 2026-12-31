@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 from brf_converter.models import Block
 from brf_converter.proofread import check_blocks
 
@@ -32,6 +34,21 @@ def test_reports_possible_missing_space_after_punctuation():
     messages = messages_for("Привет,как дела?")
     assert any("пропущен пробел" in message for message in messages)
     assert messages_for("Числа 2,3 и 4:5 — не ошибка.") == []
+
+
+def test_check_blocks_reports_progress_and_can_be_stopped():
+    cancel = threading.Event()
+    seen: list[int] = []
+
+    def progress(done: int, total: int) -> None:
+        seen.append(done)
+        if done >= 100:
+            cancel.set()
+
+    blocks = [Block("paragraph", "Обычный абзац.")] * 250
+    check_blocks(blocks, progress=progress, cancel_event=cancel)
+    assert 100 in seen
+    assert len(seen) < len(blocks)
 
 
 def test_issue_points_to_block_and_character_range():
