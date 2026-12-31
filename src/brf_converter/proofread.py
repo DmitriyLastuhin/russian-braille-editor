@@ -5,6 +5,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from .models import Block
+from .spellcheck import RUSSIAN_WORD_RE, RussianSpellchecker
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +16,7 @@ class Issue:
     message: str
     start: int | None = None
     end: int | None = None
+    word: str | None = None
 
 
 _REPEATED_WORD_RE = re.compile(
@@ -23,6 +25,7 @@ _REPEATED_WORD_RE = re.compile(
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+(?=[,.;:!?…])")
+_MISSING_SPACE_RE = re.compile(r"(?<=[А-Яа-яЁёA-Za-z0-9])[,;:!?](?=[А-Яа-яЁёA-Za-z0-9])")
 
 _BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
 _QUOTE_PAIRS = (("«", "»"), ("„", "“"), ("“", "”"))
@@ -37,8 +40,9 @@ def _add(
     message: str,
     start: int | None = None,
     end: int | None = None,
+    word: str | None = None,
 ) -> None:
-    issues.append(Issue(index, message, start, end))
+    issues.append(Issue(index, message, start, end, word))
 
 
 def check_blocks(blocks: list[Block]) -> list[Issue]:
@@ -63,6 +67,18 @@ def check_blocks(blocks: list[Block]) -> list[Issue]:
             _add(issues, index, "символ-заменитель U+FFFD", match.start(), match.end())
         for match in _SPACE_BEFORE_PUNCT_RE.finditer(text):
             _add(issues, index, "пробел перед знаком препинания", match.start(), match.end())
+        for match in _MISSING_SPACE_RE.finditer(text):
+            before = text[match.start() - 1]
+            after = text[match.end()]
+            if before.isdigit() and after.isdigit():
+                continue  # 2,3 and 12:30 are numbers, not missed spaces
+            _add(
+                issues,
+                index,
+                "возможно, пропущен пробел после знака препинания",
+                match.start(),
+                match.end(),
+            )
         for match in _REPEATED_WORD_RE.finditer(text):
             _add(
                 issues,
@@ -112,4 +128,28 @@ def check_blocks(blocks: list[Block]) -> list[Issue]:
             if match.start() > 0 and text[: match.start()].strip():
                 _add(issues, index, "маркер списка внутри абзаца", match.start(), match.end())
 
+    return issues
+
+
+def check_spelling(
+    blocks: list[Block],
+    checker: RussianSpellchecker,
+) -> list[Issue]:
+    """Report words not known to the Russian orthographic dictionaries."""
+
+    issues: list[Issue] = []
+    for index, block in enumerate(blocks):
+        for match in RUSSIAN_WORD_RE.finditer(block.text):
+            word = match.group(0)
+            if len(word) < 2 or word.isupper():
+                continue
+            if not checker.is_correct(word):
+                _add(
+                    issues,
+                    index,
+                    f"слово не найдено в словаре: «{word}» — возможна опечатка",
+                    match.start(),
+                    match.end(),
+                    word=word,
+                )
     return issues

@@ -20,6 +20,10 @@
 | markdown-it-py 4.4.0 | Разбор Markdown | MIT |
 | office-oxide 0.1.17 | Чтение старых DOC, XLS, PPT | MIT или Apache-2.0 |
 | Pillow 13.0.0 | Значок и вспомогательная работа с изображениями | MIT-CMU |
+| spylls 0.1.7 | Проверка русской орфографии по словарю Hunspell | MPL-2.0 |
+| pymorphy3 2.0.6 и pymorphy3-dicts-ru | Распознавание форм русских слов, снижение ложных срабатываний | MIT |
+| DAWG2-Python 0.9.0 | Хранение словаря pymorphy3 | MIT |
+| Русский словарь Hunspell ru_RU | Морфологический словарь русского языка | BSD-подобная лицензия Александра И. Лебедева |
 
 Тексты лицензий liblouis находятся в `tools/liblouis/COPYING` и `tools/liblouis/COPYING.LESSER`. Лицензии Python-пакетов доступны в их подкаталогах `dist-info` внутри виртуального окружения разработчика и на сайтах проектов.
 
@@ -30,6 +34,10 @@
 - wxPython — https://github.com/wxWidgets/wxPython
 - office-oxide — https://pypi.org/project/office-oxide/
 - EbookLib — https://github.com/aerkalov/ebooklib
+- spylls — https://github.com/zverok/spylls
+- pymorphy3 — https://github.com/no-plagiarism/pymorphy3
+- русский словарь ru_RU — https://github.com/LibreOffice/dictionaries/tree/master/ru_RU
+
+Тексты лицензий spylls, pymorphy3, pymorphy3-dicts-ru, DAWG2-Python и русского словаря находятся в `assets/dictionaries/` (`LICENSE-MPL-2.0-spylls.txt`, `LICENSE-pymorphy3.txt`, `LICENSE-pymorphy3-dicts-ru.txt`, `LICENSE-dawg2-python.txt`, `README_ru_RU.txt`). Словарь ru_RU и spylls используются без изменений.
 
 Компоненты используются без изменений. Исходный код конвертора открыт; при распространении бинарной сборки действуют условия AGPLv3.
-

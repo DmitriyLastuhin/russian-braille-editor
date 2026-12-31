@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "brf-converter"
-version = "0.6.2"
+version = "0.7.0"
 description = "Windows-конвертор документов в стандартные файлы BRF для тактильных дисплеев Брайля"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,6 +21,8 @@ dependencies = [
     "markdown-it-py>=4.0",
     "wxPython>=4.4",
     "office-oxide>=0.1.17",
+    "spylls==0.1.7",
+    "pymorphy3>=2.0.6,<3",
 ]
 
 [project.scripts]

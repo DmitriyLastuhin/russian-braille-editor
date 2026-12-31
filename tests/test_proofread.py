@@ -28,6 +28,12 @@ def test_reports_unpaired_punctuation_and_odd_symbol():
     assert any("необычный символ" in message for message in messages)
 
 
+def test_reports_possible_missing_space_after_punctuation():
+    messages = messages_for("Привет,как дела?")
+    assert any("пропущен пробел" in message for message in messages)
+    assert messages_for("Числа 2,3 и 4:5 — не ошибка.") == []
+
+
 def test_issue_points_to_block_and_character_range():
     issues = check_blocks(
         [Block("paragraph", "Нормально."), Block("paragraph", "Это  два пробела.")]

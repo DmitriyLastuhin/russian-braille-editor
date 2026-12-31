@@ -13,7 +13,8 @@ from .models import Block, ConversionError, ConversionOptions, ConversionResult
 from .paths import app_icon_path, resource_root
 from .pipeline import convert_many, prepare_blocks
 from .preferences import load_settings, save_settings
-from .proofread import Issue, check_blocks
+from .proofread import Issue, check_blocks, check_spelling
+from .spellcheck import SpellcheckError, get_russian_spellchecker
 
 
 def _make_wildcard() -> str:
@@ -94,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
             self._filling_issues = False
             self._checked_once = False
             self._issues: list[Issue] = []
+            self._selected_issue: Issue | None = None
 
             root = wx.BoxSizer(wx.VERTICAL)
             hint = wx.StaticText(
@@ -184,12 +186,16 @@ def main(argv: list[str] | None = None) -> int:
             self.check_btn = wx.Button(self, label="&Проверить ошибки")
             self.check_btn.SetMinSize((200, 32))
             check_row.Add(self.check_btn, 0)
+            self.suggest_btn = wx.Button(self, label="Подсказать &замену")
+            self.suggest_btn.SetMinSize((190, 32))
+            check_row.Add(self.suggest_btn, 0, wx.LEFT, 8)
+            root.Add(check_row, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
             self.issues_label = wx.StaticText(
                 self,
-                label="Проверяются пробелы, повторы слов, алфавит, скобки и необычные символы. Орфография пока не проверяется.",
+                label="Проверка включает русскую орфографию по словарю, грамматические подсказки и оформление.",
             )
-            check_row.Add(self.issues_label, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 10)
-            root.Add(check_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+            root.Add(self.issues_label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
             self.issues_list = wx.ListBox(
                 self,
@@ -220,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             self.replace_btn.Bind(wx.EVT_BUTTON, lambda e: self._replace_one())
             self.replace_all_btn.Bind(wx.EVT_BUTTON, lambda e: self._replace_all())
             self.check_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_checks())
+            self.suggest_btn.Bind(wx.EVT_BUTTON, lambda e: self._suggest_for_issue())
             self.issues_list.Bind(wx.EVT_LISTBOX, self._on_issue_selected)
             self.save_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_OK))
             self.cancel_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CANCEL))
@@ -290,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.changed_any = True
                 if self._checked_once:
                     self._issues = []
+                    self._selected_issue = None
                     self._filling_issues = True
                     self.issues_list.Clear()
                     self._filling_issues = False
@@ -395,6 +403,7 @@ def main(argv: list[str] | None = None) -> int:
             if current >= 0:
                 self._show_block(current)
             self._issues = []
+            self._selected_issue = None
             self._checked_once = False
             self._filling_issues = True
             self.issues_list.Clear()
@@ -410,7 +419,25 @@ def main(argv: list[str] | None = None) -> int:
             self.block_list.SetString(index, self._label_for(index))
 
         def _run_checks(self) -> None:
-            self._issues = check_blocks(self.blocks)
+            issues = check_blocks(self.blocks)
+            spell_error = None
+            try:
+                with wx.BusyCursor():
+                    spell_issues = check_spelling(
+                        self.blocks, get_russian_spellchecker()
+                    )
+            except SpellcheckError as exc:
+                spell_issues = []
+                spell_error = str(exc)
+            self._issues = sorted(
+                issues + spell_issues,
+                key=lambda issue: (
+                    issue.block_index,
+                    issue.start if issue.start is not None else -1,
+                    issue.message,
+                ),
+            )
+            self._selected_issue = None
             self._checked_once = True
             self._filling_issues = True
             try:
@@ -421,12 +448,16 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 self._filling_issues = False
             if self._issues:
-                self.issues_label.SetLabel(
-                    f"Найдено замечаний: {len(self._issues)}. Это подсказки, текст не изменялся."
+                message = (
+                    f"Найдено замечаний: {len(self._issues)}, "
+                    f"из них по словарю: {len(spell_issues)}. Это подсказки."
                 )
+                self.issues_label.SetLabel(message)
             else:
+                self.issues_label.SetLabel("Замечаний не найдено.")
+            if spell_error:
                 self.issues_label.SetLabel(
-                    "Проверка не нашла технических замечаний. Орфография не проверялась."
+                    self.issues_label.GetLabel() + f" Словарь недоступен: {spell_error}"
                 )
 
         def _on_issue_selected(self, event) -> None:
@@ -436,7 +467,9 @@ def main(argv: list[str] | None = None) -> int:
             if number < 0 or number >= len(self._issues):
                 return
             issue = self._issues[number]
+            self._selected_issue = issue
             self._select_block(issue.block_index)
+            self.message_label.SetLabel(issue.message)
             if issue.start is not None:
                 text = self.text_ctrl.GetValue()
                 start = max(0, min(issue.start, len(text)))
@@ -444,6 +477,32 @@ def main(argv: list[str] | None = None) -> int:
                 self.text_ctrl.SetSelection(start, max(start, end))
             self.text_ctrl.SetFocus()
             event.Skip()
+
+        def _suggest_for_issue(self) -> None:
+            issue = self._selected_issue
+            if issue is None or not issue.word:
+                self.message_label.SetLabel(
+                    "Выберите в списке замечание о слове, которого нет в словаре."
+                )
+                return
+            try:
+                with wx.BusyCursor():
+                    suggestions = get_russian_spellchecker().suggest(issue.word)
+            except SpellcheckError as exc:
+                self.message_label.SetLabel(f"Не удалось подобрать замену: {exc}")
+                return
+            if not suggestions:
+                self.message_label.SetLabel(
+                    f"Для слова «{issue.word}» подходящих замен не найдено."
+                )
+                return
+            self.find_ctrl.SetValue(issue.word)
+            self.replace_ctrl.SetValue(suggestions[0])
+            self.message_label.SetLabel(
+                "Возможные замены: "
+                + "; ".join(suggestions)
+                + ". Первая подставлена в поле «Заменить на»."
+            )
 
         def get_blocks(self) -> list[Block]:
             return [
