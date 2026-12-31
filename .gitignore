@@ -10,5 +10,6 @@ tests/generated/
 tests/samples/out/
 *.egg-info/
 betas/
+releases/
 tools/*.zip
 pytest-of-*/
