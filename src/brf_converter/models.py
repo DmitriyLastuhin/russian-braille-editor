@@ -4,6 +4,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+BRAILLE_RUSSIAN_BRL = "russian-brl"
+BRAILLE_BRF = "brf"
+BRAILLE_FORMATS = (BRAILLE_RUSSIAN_BRL, BRAILLE_BRF)
+
+
 @dataclass(slots=True)
 class Block:
     """One logical block of text."""
@@ -29,10 +34,9 @@ class ConversionOptions:
     paragraph_indent: int = 1  # ГОСТ Р 58511-2019: обычный абзац — одна клетка
     heading_separators: bool = True
     top_level_only_separators: bool = True
-    output_brf: bool = True  # библиотека по умолчанию сохраняет оба формата; GUI и CLI — только BRL
-    output_clean_text: bool = True
-    output_emotion_text: bool = True
-    output_russian_brl: bool = True
+    braille_format: str = BRAILLE_RUSSIAN_BRL  # основной и единственный формат Брайля
+    output_clean_text: bool = False  # дополнительные TXT включаются отдельно
+    output_emotion_text: bool = False
     include_footnotes: bool = True
     hyphenate: bool = True
     emphasis: bool = True

@@ -5,7 +5,11 @@ from pathlib import Path
 import pytest
 
 from brf_converter.extractors.dispatch import SUPPORTED_EXTENSIONS
-from brf_converter.models import ConversionError, ConversionOptions
+from brf_converter.models import (
+    BRAILLE_BRF,
+    ConversionError,
+    ConversionOptions,
+)
 from brf_converter.pipeline import convert_file, convert_many
 from brf_converter.pipeline import prepare_blocks
 from brf_converter.russian_brl import decode_russian_brl, validate_russian_brl
@@ -32,15 +36,37 @@ MAKERS = {
 }
 
 
+def all_outputs(**kwargs):
+    """Параметры прежних проверок: стандартный BRF и оба дополнительных TXT."""
+
+    kwargs.setdefault("braille_format", BRAILLE_BRF)
+    kwargs.setdefault("output_clean_text", True)
+    kwargs.setdefault("output_emotion_text", True)
+    return ConversionOptions(**kwargs)
+
+
 @pytest.mark.parametrize("suffix,maker", list(MAKERS.items()))
 def test_all_formats_end_to_end(tmp_path, suffix, maker):
     source = maker(tmp_path / ("входной" + suffix))
-    result = convert_file(source, tmp_path / "out")
+    default = convert_file(source, tmp_path / "out")
+    assert default.ok
+    assert default.russian_brl_path and default.russian_brl_path.exists()
+    assert default.brf_path is None
+    assert default.text_path is None
+    assert default.emotion_path is None
+    russian_brl = default.russian_brl_path.read_bytes()
+    assert validate_russian_brl(russian_brl, allow_form_feed=True) == []
+    assert validate_brf(
+        decode_russian_brl(russian_brl), allow_form_feed=True
+    ) == []
+    assert default.line_count > 0
+
+    result = convert_file(source, tmp_path / "all", options=all_outputs())
     assert result.ok
     assert result.brf_path and result.brf_path.exists()
     assert result.text_path and result.text_path.exists()
     assert result.emotion_path and result.emotion_path.exists()
-    assert result.russian_brl_path and result.russian_brl_path.exists()
+    assert result.russian_brl_path is None
     data = result.brf_path.read_bytes()
     assert data
     text = data.decode("ascii")
@@ -48,10 +74,6 @@ def test_all_formats_end_to_end(tmp_path, suffix, maker):
     assert not any(ord(ch) > 127 for ch in text)
     assert validate_clean_text(result.text_path.read_text("utf-8-sig")) == []
     assert validate_emotion_text(result.emotion_path.read_bytes().decode("utf-8")) == []
-    russian_brl = result.russian_brl_path.read_bytes()
-    assert len(russian_brl) == len(data)
-    assert decode_russian_brl(russian_brl).encode("ascii") == data
-    assert validate_russian_brl(russian_brl, allow_form_feed=True) == []
     assert result.line_count > 0
     # Source file must stay unchanged.
     assert source.stat().st_size > 0
@@ -59,7 +81,7 @@ def test_all_formats_end_to_end(tmp_path, suffix, maker):
 
 def test_no_blank_lines_and_exact_line_width(tmp_path):
     source = factory.make_docx(tmp_path / "book.docx")
-    result = convert_file(source, tmp_path / "out")
+    result = convert_file(source, tmp_path / "out", options=all_outputs())
     text = result.brf_path.read_bytes().decode("ascii")
     assert text.endswith("\r\n")
     lines = text.split("\r\n")[:-1]
@@ -70,11 +92,11 @@ def test_no_blank_lines_and_exact_line_width(tmp_path):
 
 def test_detailed_mode_adds_capital_signs(tmp_path):
     source = factory.make_txt(tmp_path / "book.txt")
-    default = convert_file(source, tmp_path / "a")
+    default = convert_file(source, tmp_path / "a", options=all_outputs())
     detailed = convert_file(
         source,
         tmp_path / "b",
-        options=ConversionOptions(capital_mode="detailed"),
+        options=all_outputs(capital_mode="detailed"),
     )
     assert default.brf_path.read_text("ascii") != detailed.brf_path.read_text("ascii")
     assert "^" in detailed.brf_path.read_text("ascii")
@@ -84,12 +106,12 @@ def test_hyphenation_is_on_by_default_and_can_be_disabled(tmp_path):
     source = tmp_path / "long-word.txt"
     source.write_text("Рентгеноэлектрокардиографический\n", encoding="utf-8-sig")
     with_hyphenation = convert_file(
-        source, tmp_path / "a", options=ConversionOptions(width=30)
+        source, tmp_path / "a", options=all_outputs(width=30)
     )
     without = convert_file(
         source,
         tmp_path / "b",
-        options=ConversionOptions(width=30, hyphenate=False),
+        options=all_outputs(width=30, hyphenate=False),
     )
     assert with_hyphenation.ok and without.ok
     hyphen_text = with_hyphenation.brf_path.read_text("ascii")
@@ -101,27 +123,27 @@ def test_hyphenation_is_on_by_default_and_can_be_disabled(tmp_path):
 
 def test_emphasis_markers_are_added_to_brf(tmp_path):
     source = factory.make_docx(tmp_path / "book.docx")
-    result = convert_file(source, tmp_path / "out")
+    result = convert_file(source, tmp_path / "out", options=all_outputs())
     text = result.brf_path.read_text("ascii")
     assert "_KURSIWN!& FRAGMENT_" in text
     without = convert_file(
         source,
         tmp_path / "plain",
-        options=ConversionOptions(emphasis=False),
+        options=all_outputs(emphasis=False),
     )
     assert "_KURSIWN!& FRAGMENT_" not in without.brf_path.read_text("ascii")
 
 
 def test_odt_footnotes_are_inline_by_default(tmp_path):
     source = factory.make_odt(tmp_path / "book.odt")
-    inline = convert_file(source, tmp_path / "inline")
+    inline = convert_file(source, tmp_path / "inline", options=all_outputs())
     clean = inline.text_path.read_text("utf-8-sig")
     assert "Абзац с примечанием (сноска: Текст примечания.)." in clean
     assert "[1]" not in clean
     at_end = convert_file(
         source,
         tmp_path / "end",
-        options=ConversionOptions(inline_footnotes=False),
+        options=all_outputs(inline_footnotes=False),
     )
     end_clean = at_end.text_path.read_text("utf-8-sig")
     assert "Абзац с примечанием[1]." in end_clean
@@ -133,7 +155,7 @@ def test_docx_footnote_is_inserted_at_reference(tmp_path):
     result = convert_file(
         source,
         tmp_path / "inline",
-        options=ConversionOptions(table_of_contents=False, page_numbers=False),
+        options=all_outputs(table_of_contents=False, page_numbers=False),
     )
     clean = result.text_path.read_text("utf-8-sig")
     assert clean.strip() == (
@@ -143,7 +165,7 @@ def test_docx_footnote_is_inserted_at_reference(tmp_path):
     at_end = convert_file(
         source,
         tmp_path / "end",
-        options=ConversionOptions(
+        options=all_outputs(
             inline_footnotes=False,
             table_of_contents=False,
             page_numbers=False,
@@ -164,7 +186,7 @@ def test_contents_and_page_numbers(tmp_path):
     result = convert_file(
         source,
         tmp_path / "pages",
-        options=ConversionOptions(page_numbers=True, lines_per_page=8),
+        options=all_outputs(page_numbers=True, lines_per_page=8),
     )
     text = result.brf_path.read_text("ascii")
     assert "OGLAWLENIE" in text
@@ -175,7 +197,7 @@ def test_contents_and_page_numbers(tmp_path):
     without_toc = convert_file(
         source,
         tmp_path / "no-toc",
-        options=ConversionOptions(table_of_contents=False),
+        options=all_outputs(table_of_contents=False),
     )
     assert "OGLAWLENIE" not in without_toc.brf_path.read_text("ascii")
 
@@ -191,7 +213,7 @@ def test_contents_lists_later_page_numbers(tmp_path):
     result = convert_file(
         source,
         tmp_path / "out",
-        options=ConversionOptions(
+        options=all_outputs(
             lines_per_page=8, hyphenate=False, width=40
         ),
     )
@@ -205,7 +227,7 @@ def test_width_and_indent_options(tmp_path):
     result = convert_file(
         source,
         tmp_path / "out",
-        options=ConversionOptions(
+        options=all_outputs(
             width=32,
             paragraph_indent=0,
             heading_separators=False,
@@ -220,8 +242,8 @@ def test_width_and_indent_options(tmp_path):
 
 def test_second_conversion_gets_unique_name(tmp_path):
     source = factory.make_txt(tmp_path / "book.txt")
-    first = convert_file(source, tmp_path / "out")
-    second = convert_file(source, tmp_path / "out")
+    first = convert_file(source, tmp_path / "out", options=all_outputs())
+    second = convert_file(source, tmp_path / "out", options=all_outputs())
     assert first.brf_path != second.brf_path
     assert second.brf_path.exists()
     assert first.brf_path.exists()
@@ -229,7 +251,7 @@ def test_second_conversion_gets_unique_name(tmp_path):
 
 def test_edited_blocks_are_used_without_changing_source(tmp_path):
     source = factory.make_txt(tmp_path / "book.txt")
-    options = ConversionOptions(
+    options = all_outputs(
         table_of_contents=False,
         page_numbers=False,
         hyphenate=False,
@@ -261,7 +283,7 @@ def test_edited_blocks_are_used_without_changing_source(tmp_path):
 
 def test_prepared_document_without_edits_matches_normal_conversion(tmp_path):
     source = factory.make_docx(tmp_path / "book.docx")
-    options = ConversionOptions(overwrite=True)
+    options = all_outputs(overwrite=True)
     normal = convert_file(source, tmp_path / "normal", options=options)
     blocks, warnings = prepare_blocks(source, options)
     prepared = convert_file(
@@ -278,7 +300,7 @@ def test_prepared_document_without_edits_matches_normal_conversion(tmp_path):
 
 def test_convert_many_uses_matching_prepared_blocks(tmp_path):
     source = factory.make_txt(tmp_path / "book.txt")
-    options = ConversionOptions(table_of_contents=False, page_numbers=False)
+    options = all_outputs(table_of_contents=False, page_numbers=False)
     blocks, warnings = prepare_blocks(source, options)
     blocks[0] = blocks[0].__class__(kind="paragraph", text="Новый первый абзац.")
     results = convert_many(
@@ -299,7 +321,7 @@ def test_convert_many_preserves_nested_output_structure(tmp_path):
     source = nested / "Том 1.txt"
     source.write_text("Текст главы.\n", encoding="utf-8")
     output = tmp_path / "Готово"
-    options = ConversionOptions(table_of_contents=False, page_numbers=False)
+    options = all_outputs(table_of_contents=False, page_numbers=False)
     results = convert_many(
         [source],
         output,
@@ -323,7 +345,7 @@ def test_convert_many_rejects_parent_traversal_in_relative_dirs(tmp_path):
     results = convert_many(
         [source],
         tmp_path / "out",
-        options=ConversionOptions(table_of_contents=False, page_numbers=False),
+        options=all_outputs(table_of_contents=False, page_numbers=False),
         relative_dirs={source.resolve(): Path("..") / "outside"},
     )
     assert not results[0].ok
@@ -332,9 +354,9 @@ def test_convert_many_rejects_parent_traversal_in_relative_dirs(tmp_path):
 
 def test_overwrite_uses_same_name(tmp_path):
     source = factory.make_txt(tmp_path / "book.txt")
-    first = convert_file(source, tmp_path / "out")
+    first = convert_file(source, tmp_path / "out", options=all_outputs())
     second = convert_file(
-        source, tmp_path / "out", options=ConversionOptions(overwrite=True)
+        source, tmp_path / "out", options=all_outputs(overwrite=True)
     )
     assert first.brf_path == second.brf_path
 
@@ -344,7 +366,7 @@ def test_footnotes_can_be_disabled(tmp_path):
     result = convert_file(
         source,
         tmp_path / "out",
-        options=ConversionOptions(include_footnotes=False),
+        options=all_outputs(include_footnotes=False),
     )
     clean = result.text_path.read_text("utf-8-sig")
     assert "Текст примечания." not in clean
@@ -372,7 +394,7 @@ def test_many_collects_errors_and_successes(tmp_path):
 
 def test_legacy_doc_end_to_end(tmp_path):
     fixture = Path(__file__).parent / "fixtures" / "legacy_sample.doc"
-    result = convert_file(fixture, tmp_path / "out")
+    result = convert_file(fixture, tmp_path / "out", options=all_outputs())
     assert result.ok
     assert result.brf_path and result.brf_path.exists()
     assert validate_brf(

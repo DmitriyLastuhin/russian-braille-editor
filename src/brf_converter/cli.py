@@ -16,7 +16,12 @@ from .braille_transcode import (
 )
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
 from .folder_layout import output_subdir, unique_folder_label
-from .models import ConversionError, ConversionOptions
+from .models import (
+    BRAILLE_BRF,
+    BRAILLE_RUSSIAN_BRL,
+    ConversionError,
+    ConversionOptions,
+)
 from .pipeline import convert_many
 
 
@@ -63,8 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="brf-convert",
         description=(
-            "Преобразование документов в BRL для русского кода Braille eMotion "
-            "и, при необходимости, в стандартный BRF."
+            "Преобразование документов в русский BRL для Braille eMotion. "
+            "По умолчанию создаётся только основной формат Брайля."
         ),
     )
     p.add_argument("inputs", nargs="+", help="файлы или папки с документами")
@@ -82,24 +87,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no-heading-separators", action="store_true")
     p.add_argument("--all-heading-separators", action="store_true")
-    p.add_argument("--no-text", action="store_true", help="не сохранять очищенный TXT")
     p.add_argument(
-        "--no-emotion-text", action="store_true",
-        help="не сохранять TXT для встроенного переводчика eMotion",
-    )
-    p.add_argument(
-        "--no-russian-brl", action="store_true",
+        "--format",
+        choices=[BRAILLE_RUSSIAN_BRL, BRAILLE_BRF],
+        default=BRAILLE_RUSSIAN_BRL,
         help=(
-            "не создавать BRL для русского кода Braille eMotion "
-            "(CP866, однобайтовые клетки)"
+            "основной формат Брайля: russian-brl — русский код eMotion "
+            "(по умолчанию); brf — стандартный BRF для кода US и других устройств"
         ),
     )
     p.add_argument(
-        "--brf", action="store_true",
-        help=(
-            "дополнительно сохранять стандартный BRF для кода US "
-            "и других устройств"
-        ),
+        "--text",
+        action="store_true",
+        help="дополнительно сохранить очищенный TXT для поиска, синтеза речи и архива",
+    )
+    p.add_argument(
+        "--emotion-text",
+        action="store_true",
+        help="дополнительно сохранить TXT для встроенного переводчика eMotion",
     )
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--no-footnotes", action="store_true")
@@ -157,13 +162,6 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    if args.no_russian_brl and not args.brf:
-        print(
-            "Ошибка: не выбран ни один формат Брайля. Уберите --no-russian-brl "
-            "или добавьте --brf.",
-            file=sys.stderr,
-        )
-        return 2
     if not 10 <= args.width <= 80:
         print("Ошибка: ширина должна быть от 10 до 80 ячеек", file=sys.stderr)
         return 2
@@ -184,10 +182,9 @@ def main(argv: list[str] | None = None) -> int:
         paragraph_indent=args.indent,
         heading_separators=not args.no_heading_separators,
         top_level_only_separators=not args.all_heading_separators,
-        output_brf=args.brf,
-        output_clean_text=not args.no_text,
-        output_emotion_text=not args.no_emotion_text,
-        output_russian_brl=not args.no_russian_brl,
+        braille_format=args.format,
+        output_clean_text=args.text,
+        output_emotion_text=args.emotion_text,
         include_footnotes=not args.no_footnotes,
         emphasis=not args.no_emphasis,
         inline_footnotes=not args.no_inline_footnotes,
@@ -208,8 +205,6 @@ def main(argv: list[str] | None = None) -> int:
                 or result.emotion_path
             )
             print(f"{prefix} OK: {result.input_path.name} -> {primary}")
-            if result.brf_path and result.russian_brl_path:
-                print(f"    стандартный BRF: {result.brf_path}")
             if result.emotion_path:
                 print(f"    для eMotion: {result.emotion_path}")
             if result.text_path:

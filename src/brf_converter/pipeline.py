@@ -12,6 +12,9 @@ from .extractors.dispatch import extract_document
 from .hyphenation import hyphen_positions
 from .layout import render_brf, render_clean_text, render_emotion_text
 from .models import (
+    BRAILLE_BRF,
+    BRAILLE_FORMATS,
+    BRAILLE_RUSSIAN_BRL,
     Block,
     ConversionError,
     ConversionOptions,
@@ -156,10 +159,10 @@ def convert_file(
     """
 
     opts = options or ConversionOptions()
-    if not opts.output_brf and not opts.output_russian_brl:
+    if opts.braille_format not in BRAILLE_FORMATS:
         raise ConversionError(
-            "не выбран ни один формат Брайля: включите BRL для русского кода "
-            "или стандартный BRF"
+            f"неизвестный основной формат Брайля: {opts.braille_format!r}; "
+            f"допустимы {BRAILLE_RUSSIAN_BRL!r} и {BRAILLE_BRF!r}"
         )
     src = Path(input_path).expanduser().resolve()
     if not src.is_file():
@@ -237,19 +240,21 @@ def convert_file(
         brf_path, russian_brl_path, text_path, emotion_path = _unique_paths(src, out_dir)
 
     brf_bytes = content.encode("ascii")
-    if opts.output_brf:
+    write_brf = opts.braille_format == BRAILLE_BRF
+    write_russian_brl = opts.braille_format == BRAILLE_RUSSIAN_BRL
+    if write_brf:
         _write_atomic(brf_path, brf_bytes)
     result = ConversionResult(
         input_path=src,
         ok=True,
-        brf_path=brf_path if opts.output_brf else None,
+        brf_path=brf_path if write_brf else None,
         warnings=_dedupe(warnings),
         block_count=len(blocks),
         line_count=final_line_count,
         output_bytes=len(brf_bytes),
     )
 
-    if opts.output_russian_brl:
+    if write_russian_brl:
         russian_brl = encode_russian_brl(content)
         russian_problems = validate_russian_brl(
             russian_brl, width=opts.width, allow_form_feed=opts.page_numbers

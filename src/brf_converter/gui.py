@@ -11,12 +11,22 @@ from .autofix import auto_fix_blocks
 from .drafts import load_draft, remove_draft, save_draft
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
 from .folder_layout import output_subdir, unique_folder_label
-from .models import Block, ConversionError, ConversionOptions, ConversionResult
+from .models import (
+    BRAILLE_BRF,
+    BRAILLE_RUSSIAN_BRL,
+    Block,
+    ConversionError,
+    ConversionOptions,
+    ConversionResult,
+)
 from .paths import app_icon_path, resource_root
 from .pipeline import convert_many, prepare_blocks
 from .preferences import load_settings, save_settings
 from .proofread import Issue, check_blocks, check_spelling
 from .spellcheck import SpellcheckError, get_russian_spellchecker
+
+
+_OUTPUT_SETTINGS_REVISION = 2
 
 
 def load_autofix_excluded_words() -> set[str]:
@@ -1273,24 +1283,38 @@ def main(argv: list[str] | None = None) -> int:
                 params_parent, label="&Нумеровать страницы"
             )
             self.page_numbers_check.SetValue(True)
+            self.format_radio = wx.RadioBox(
+                params_parent,
+                label="Основной формат Брайля — выберите один",
+                choices=[
+                    "Русский BRL — по умолчанию: сразу готовые клетки для русского "
+                    "кода eMotion, переключать дисплей на US не нужно",
+                    "Стандартный BRF — только для кода US или другого устройства: "
+                    "в русском коде eMotion он читается неверно",
+                ],
+                majorDimension=1,
+                style=wx.RA_SPECIFY_COLS,
+                name="Основной формат Брайля",
+            )
+            self.format_radio.SetSelection(0)
+            params_box.Add(self.format_radio, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
             self.clean_text_check = wx.CheckBox(
-                params_parent, label="Сохранять очищ&енный текст TXT"
+                params_parent,
+                label=(
+                    "Дополнительно сохранить очищенный TXT — для поиска, синтеза "
+                    "речи и архива, но не для чтения на дисплее"
+                ),
             )
-            self.clean_text_check.SetValue(True)
+            self.clean_text_check.SetValue(False)
             self.emotion_text_check = wx.CheckBox(
-                params_parent, label="Готовить TXT для встроенного переводчик&а eMotion"
-            )
-            self.emotion_text_check.SetValue(True)
-            self.russian_brl_check = wx.CheckBox(
                 params_parent,
-                label="Готовить BRL дл&я русского кода Braille eMotion",
+                label=(
+                    "Дополнительно сохранить TXT для встроенного переводчика "
+                    "eMotion — запасной вариант для чтения текста силами дисплея"
+                ),
             )
-            self.russian_brl_check.SetValue(True)
-            self.brf_check = wx.CheckBox(
-                params_parent,
-                label="Сохранять так&же стандартный BRF",
-            )
-            self.brf_check.SetValue(False)
+            self.emotion_text_check.SetValue(False)
             self.overwrite_check = wx.CheckBox(
                 params_parent, label="Разре&шить перезапись готовых файлов"
             )
@@ -1316,8 +1340,6 @@ def main(argv: list[str] | None = None) -> int:
                 self.page_numbers_check,
                 self.clean_text_check,
                 self.emotion_text_check,
-                self.russian_brl_check,
-                self.brf_check,
                 self.overwrite_check,
                 self.autofix_before_convert_check,
                 self.autofix_autorun_check,
@@ -1383,16 +1405,24 @@ def main(argv: list[str] | None = None) -> int:
                 ("inline_footnotes", self.inline_footnotes_check),
                 ("table_of_contents", self.toc_check),
                 ("page_numbers", self.page_numbers_check),
-                ("output_clean_text", self.clean_text_check),
-                ("output_emotion_text", self.emotion_text_check),
-                ("output_russian_brl", self.russian_brl_check),
-                ("output_brf", self.brf_check),
                 ("overwrite", self.overwrite_check),
                 ("autofix_before_convert", self.autofix_before_convert_check),
                 ("autofix_autorun", self.autofix_autorun_check),
             ):
                 if key in data:
                     widget.SetValue(bool(data[key]))
+            # В старых настройках были отдельные флажки BRF/BRL и TXT были
+            # включены. Новый выбор форматов и снятые по умолчанию TXT
+            # применяем один раз, не перенося старый «зоопарк» форматов.
+            if data.get("output_settings_revision") == _OUTPUT_SETTINGS_REVISION:
+                if "output_clean_text" in data:
+                    self.clean_text_check.SetValue(bool(data["output_clean_text"]))
+                if "output_emotion_text" in data:
+                    self.emotion_text_check.SetValue(bool(data["output_emotion_text"]))
+                if data.get("braille_format") == BRAILLE_BRF:
+                    self.format_radio.SetSelection(1)
+                elif data.get("braille_format") == BRAILLE_RUSSIAN_BRL:
+                    self.format_radio.SetSelection(0)
             if "capital_mode" in data:
                 self.caps_radio.SetSelection(1 if data["capital_mode"] == "detailed" else 0)
             output_dir = data.get("output_dir")
@@ -1405,6 +1435,8 @@ def main(argv: list[str] | None = None) -> int:
 
         def _save_ui_settings(self) -> None:
             data = load_settings()
+            data.pop("output_russian_brl", None)
+            data.pop("output_brf", None)
             data.update({
                 "width": self.width_spin.GetValue(),
                 "indent": self.indent_spin.GetValue(),
@@ -1418,10 +1450,13 @@ def main(argv: list[str] | None = None) -> int:
                 "inline_footnotes": self.inline_footnotes_check.GetValue(),
                 "table_of_contents": self.toc_check.GetValue(),
                 "page_numbers": self.page_numbers_check.GetValue(),
+                "output_settings_revision": _OUTPUT_SETTINGS_REVISION,
+                "braille_format": (
+                    BRAILLE_BRF if self.format_radio.GetSelection() == 1
+                    else BRAILLE_RUSSIAN_BRL
+                ),
                 "output_clean_text": self.clean_text_check.GetValue(),
                 "output_emotion_text": self.emotion_text_check.GetValue(),
-                "output_russian_brl": self.russian_brl_check.GetValue(),
-                "output_brf": self.brf_check.GetValue(),
                 "overwrite": self.overwrite_check.GetValue(),
                 "autofix_before_convert": self.autofix_before_convert_check.GetValue(),
                 "autofix_autorun": self.autofix_autorun_check.GetValue(),
@@ -1515,8 +1550,8 @@ def main(argv: list[str] | None = None) -> int:
                 self.indent_spin, self.caps_radio, self.separators_check,
                 self.all_separators_check, self.footnotes_check, self.hyphenation_check,
                 self.emphasis_check, self.inline_footnotes_check, self.toc_check,
-                self.page_numbers_check, self.page_lines_spin, self.clean_text_check,
-                self.emotion_text_check, self.russian_brl_check, self.brf_check,
+                self.page_numbers_check, self.page_lines_spin, self.format_radio,
+                self.clean_text_check, self.emotion_text_check,
                 self.overwrite_check,
                 self.autofix_before_convert_check,
                 self.autofix_autorun_check,
@@ -1827,10 +1862,12 @@ def main(argv: list[str] | None = None) -> int:
                 paragraph_indent=self.indent_spin.GetValue(),
                 heading_separators=self.separators_check.GetValue(),
                 top_level_only_separators=not self.all_separators_check.GetValue(),
-                output_brf=self.brf_check.GetValue(),
+                braille_format=(
+                    BRAILLE_BRF if self.format_radio.GetSelection() == 1
+                    else BRAILLE_RUSSIAN_BRL
+                ),
                 output_clean_text=self.clean_text_check.GetValue(),
                 output_emotion_text=self.emotion_text_check.GetValue(),
-                output_russian_brl=self.russian_brl_check.GetValue(),
                 include_footnotes=self.footnotes_check.GetValue(),
                 hyphenate=self.hyphenation_check.GetValue(),
                 emphasis=self.emphasis_check.GetValue(),
@@ -1875,17 +1912,6 @@ def main(argv: list[str] | None = None) -> int:
                 return
             self.output_ctrl.SetValue(str(self._out_dir))
             options = self._collect_options()
-            if not options.output_brf and not options.output_russian_brl:
-                wx.MessageBox(
-                    "Не выбран ни один формат Брайля. Включите «Готовить BRL "
-                    "для русского кода Braille eMotion» или «Сохранять также "
-                    "стандартный BRF».",
-                    "Формат Брайля",
-                    wx.OK | wx.ICON_INFORMATION,
-                    self,
-                )
-                self.russian_brl_check.SetFocus()
-                return
             self.cancel_event.clear()
             self.busy = True
             self._done_indices = set()
