@@ -38,8 +38,10 @@ from .smart_assist import (
     LocalSmartEngine,
     SmartAssistError,
     SmartDownloadCancelled,
+    check_model_update,
     download_model,
     improve_blocks,
+    install_model_update,
     license_file,
     model_is_installed,
     model_path,
@@ -1789,6 +1791,7 @@ def main(argv: list[str] | None = None) -> int:
             self.SetMinSize((760, 640))
             self.inputs: list[Path] = []
             self.busy = False
+            self._model_checking = False
             self._closing = False
             self.cancel_event = threading.Event()
             self._done_indices: set[int] = set()
@@ -2551,10 +2554,91 @@ def main(argv: list[str] | None = None) -> int:
             return True
 
         def _smart_convert(self) -> None:
+            if self.busy or self._model_checking:
+                return
+            if not self.inputs:
+                self._convert(smart=True)
+                return
+            if not self._ensure_smart_model_for_batch():
+                return
+            self._model_checking = True
+            self.smart_convert_btn.Disable()
+            self._set_status("Проверяю обновление умной модели…")
+            self._log("Проверяю обновление умной модели…")
+            threading.Thread(target=self._model_update_worker, daemon=True).start()
+
+        def _model_update_worker(self) -> None:
+            release = None
+            error = None
+            try:
+                release = check_model_update()
+            except Exception as exc:
+                error = str(exc)
+            wx.CallAfter(self._after_model_update_check, release, error)
+
+        def _install_model_update_with_progress(self, release) -> bool:
+            progress = wx.ProgressDialog(
+                "Обновление умной модели", "Подготовка…", 1000, self,
+                wx.PD_APP_MODAL | wx.PD_CAN_ABORT | wx.PD_ELAPSED_TIME | wx.PD_REMAINING_TIME,
+            )
+            cancel = threading.Event()
+
+            def report(done: int, total: int) -> None:
+                keep, _ = progress.Update(
+                    min(1000, int(done * 1000 / max(1, total))),
+                    f"Скачано {done / 1024**3:.2f} из {total / 1024**3:.2f} ГБ. "
+                    "Старая модель пока работает. Можно остановить и продолжить позже.",
+                )
+                if not keep:
+                    cancel.set()
+
+            try:
+                install_model_update(
+                    release, progress=report, cancel_event=cancel
+                )
+            except Exception as exc:
+                progress.Destroy()
+                self._log(
+                    "Обновление модели не установлено: "
+                    + str(exc) + " Старая проверенная модель сохранена."
+                )
+                return False
+            progress.Destroy()
+            self._log("Умная модель обновлена и проверена.")
+            return True
+
+        def _after_model_update_check(self, release, error) -> None:
+            self._model_checking = False
+            if self._closing:
+                return
+            self._apply_idle_state()
             if self.busy:
                 return
-            if self.inputs and not self._ensure_smart_model_for_batch():
+            if error:
+                self._log(
+                    "Проверить обновление модели не удалось: " + error
+                    + " Продолжаю с установленной версией."
+                )
+                self._convert(smart=True)
                 return
+            if release is None:
+                self._log("Установленная умная модель актуальна.")
+                self._convert(smart=True)
+                return
+            answer = wx.MessageBox(
+                "Доступна новая версия умной модели.\n"
+                f"Размер: {release.size / 1024**3:.2f} ГБ. "
+                f"Версия: {release.revision[:12]}.\n\n"
+                "Скачать и установить её сейчас? Старая модель продолжает работать "
+                "до полной проверки новой. При отказе преобразование пойдёт со старой.",
+                "Доступно обновление умной модели",
+                wx.YES_NO | wx.ICON_INFORMATION,
+                self,
+            )
+            if answer == wx.YES:
+                self._install_model_update_with_progress(release)
+            else:
+                self._log("Обновление модели отложено. Использую старую версию.")
             self._convert(smart=True)
 
         def _convert(self, smart: bool = False) -> None:

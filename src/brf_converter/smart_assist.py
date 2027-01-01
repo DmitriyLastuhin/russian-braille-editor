@@ -41,6 +41,8 @@ SMART_MODEL_LICENSE_URL = (
     f"https://huggingface.co/{SMART_MODEL_REPO}/blob/{SMART_MODEL_REVISION}/LICENSE"
 )
 SMART_MODEL_LICENSE_FILE = "YandexGPT-5-Lite-8B-LICENSE.txt"
+MODEL_MANIFEST_FILENAME = "installed-model.json"
+MODEL_LATEST_API_URL = f"https://huggingface.co/api/models/{SMART_MODEL_REPO}?blobs=true"
 
 
 class SmartAssistError(RuntimeError):
@@ -49,6 +51,15 @@ class SmartAssistError(RuntimeError):
 
 class SmartDownloadCancelled(SmartAssistError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRelease:
+    revision: str
+    size: int
+    sha256: str
+    url: str
+    filename: str = SMART_MODEL_FILENAME
 
 
 def smart_data_dir() -> Path:
@@ -86,12 +97,54 @@ def _sha256(path: Path, cancel_event: threading.Event | None = None) -> str:
     return digest.hexdigest()
 
 
-def model_is_installed() -> bool:
-    path = model_path()
+def manifest_path(target: Path | None = None) -> Path:
+    return (target or model_path()).with_name(MODEL_MANIFEST_FILENAME)
+
+
+def installed_model_info(target: Path | None = None) -> ModelRelease | None:
+    """Версия установленного файла; старую установку без манифеста узнаём по размеру."""
+
+    target = target or model_path()
     try:
-        return path.is_file() and path.stat().st_size == SMART_MODEL_SIZE
+        payload = json.loads(manifest_path(target).read_text("utf-8"))
+        revision = str(payload["revision"])
+        size = int(payload["size"])
+        sha256 = str(payload["sha256"]).lower()
+        url = str(payload.get("url") or SMART_MODEL_URL)
+        filename = str(payload.get("filename") or SMART_MODEL_FILENAME)
+        if len(revision) < 8 or len(sha256) != 64 or size <= 0:
+            raise ValueError
+        if target.is_file() and target.stat().st_size == size:
+            return ModelRelease(revision, size, sha256, url, filename)
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        pass
+    try:
+        if target.is_file() and target.stat().st_size == SMART_MODEL_SIZE:
+            return ModelRelease(
+                SMART_MODEL_REVISION, SMART_MODEL_SIZE, SMART_MODEL_SHA256,
+                SMART_MODEL_URL,
+            )
     except OSError:
-        return False
+        pass
+    return None
+
+
+def _write_manifest(target: Path, release: ModelRelease) -> None:
+    path = manifest_path(target)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(
+        json.dumps({
+            "revision": release.revision, "size": release.size,
+            "sha256": release.sha256, "url": release.url,
+            "filename": release.filename,
+        }, ensure_ascii=False),
+        "utf-8",
+    )
+    os.replace(temp, path)
+
+
+def model_is_installed() -> bool:
+    return installed_model_info() is not None
 
 
 def model_ready_error() -> str | None:
@@ -101,8 +154,8 @@ def model_ready_error() -> str | None:
         return "В комплекте не найден локальный движок умного помощника."
     if not model_is_installed():
         return (
-            "Умная модель не установлена. Откройте «Умный помощник» и скачайте "
-            "модель (около 4,6 ГБ) либо выберите уже скачанный файл."
+            "Умная модель не установлена. Нажмите «Исправить всю книгу и "
+            "создать Брайль» и разрешите скачать модель (около 4,6 ГБ)."
         )
     return None
 
@@ -114,6 +167,9 @@ def download_model(
     cancel_event: threading.Event | None = None,
     url: str = SMART_MODEL_URL,
     opener: Callable[..., object] = urllib.request.urlopen,
+    expected_size: int | None = None,
+    expected_sha256: str | None = None,
+    revision: str | None = None,
 ) -> Path:
     """Скачать модель с докачкой и проверить размер и SHA-256.
 
@@ -123,19 +179,27 @@ def download_model(
     """
 
     target = destination or model_path()
+    expected_size = SMART_MODEL_SIZE if expected_size is None else expected_size
+    expected_sha256 = (SMART_MODEL_SHA256 if expected_sha256 is None else expected_sha256).lower()
+    revision = revision or SMART_MODEL_REVISION
     part = target.with_name(target.name + ".part")
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file():
         try:
-            if target.stat().st_size == SMART_MODEL_SIZE and _sha256(target) == SMART_MODEL_SHA256:
+            if target.stat().st_size == expected_size and _sha256(target) == expected_sha256:
+                if target.name == SMART_MODEL_FILENAME:
+                    _write_manifest(
+                        target,
+                        ModelRelease(revision, expected_size, expected_sha256, url, target.name),
+                    )
                 if progress:
-                    progress(SMART_MODEL_SIZE, SMART_MODEL_SIZE)
+                    progress(expected_size, expected_size)
                 return target
         except SmartDownloadCancelled:
             raise
         target.unlink(missing_ok=True)
     have = part.stat().st_size if part.is_file() else 0
-    if have > SMART_MODEL_SIZE:
+    if have > expected_size:
         part.unlink(missing_ok=True)
         have = 0
     headers = {"User-Agent": "Russian Braille Editor smart model downloader"}
@@ -148,7 +212,8 @@ def download_model(
             part.unlink(missing_ok=True)
             return download_model(
                 target, progress=progress, cancel_event=cancel_event,
-                url=url, opener=opener,
+                url=url, opener=opener, expected_size=expected_size,
+                expected_sha256=expected_sha256, revision=revision,
             )
         raise SmartAssistError(
             f"Не удалось начать скачивание модели: сервер ответил {exc.code}."
@@ -160,7 +225,7 @@ def download_model(
         mode = "ab" if have and status == 206 else "wb"
         if mode == "wb":
             have = 0
-        total = SMART_MODEL_SIZE
+        total = expected_size
         if progress:
             progress(have, total)
         with response, part.open(mode) as out:
@@ -174,39 +239,131 @@ def download_model(
                     break
                 out.write(chunk)
                 have += len(chunk)
-                if have > SMART_MODEL_SIZE:
+                if have > expected_size:
                     raise SmartAssistError("Сервер прислал файл больше ожидаемого размера.")
                 if progress:
                     progress(have, total)
     except SmartAssistError:
-        if part.exists() and part.stat().st_size > SMART_MODEL_SIZE:
+        if part.exists() and part.stat().st_size > expected_size:
             part.unlink(missing_ok=True)
         raise
     except Exception as exc:
         raise SmartAssistError(f"Скачивание прервалось: {exc}") from exc
     actual = part.stat().st_size if part.is_file() else 0
-    if actual != SMART_MODEL_SIZE:
+    if actual != expected_size:
         raise SmartAssistError(
-            f"Модель скачана не полностью: {actual} из {SMART_MODEL_SIZE} байт. "
+            f"Модель скачана не полностью: {actual} из {expected_size} байт. "
             "Запустите скачивание ещё раз — оно продолжится с этого места."
         )
     digest = _sha256(part, cancel_event)
-    if digest != SMART_MODEL_SHA256:
+    if digest != expected_sha256:
         part.unlink(missing_ok=True)
         raise SmartAssistError(
             "Контрольная сумма модели не совпала с ожидаемой. "
             "Файл удалён; скачайте его ещё раз из официального источника."
         )
     os.replace(part, target)
+    if target.name == SMART_MODEL_FILENAME:
+        _write_manifest(
+            target,
+            ModelRelease(revision, expected_size, expected_sha256, url, target.name),
+        )
     if progress:
         progress(total, total)
     return target
 
 
 def remove_model() -> None:
-    for path in (model_path(), partial_model_path()):
+    for path in (model_path(), partial_model_path(), manifest_path()):
         if path.is_file():
             path.unlink()
+
+
+def parse_latest_model_release(payload: dict, *, filename: str = SMART_MODEL_FILENAME) -> ModelRelease:
+    revision = str(payload.get("sha") or "")
+    if len(revision) < 8:
+        raise SmartAssistError("Официальный источник не сообщил номер версии модели.")
+    for item in payload.get("siblings", []):
+        if item.get("rfilename") != filename:
+            continue
+        lfs = item.get("lfs") or {}
+        size = int(lfs.get("size") or item.get("size") or 0)
+        digest = str(lfs.get("sha256") or "").lower()
+        if size <= 0 or len(digest) != 64:
+            break
+        return ModelRelease(
+            revision, size, digest,
+            f"https://huggingface.co/{SMART_MODEL_REPO}/resolve/{revision}/{filename}",
+            filename,
+        )
+    raise SmartAssistError("В официальном источнике не найден подходящий файл модели.")
+
+
+def fetch_latest_model_release(
+    *, url: str = MODEL_LATEST_API_URL,
+    opener: Callable[..., object] = urllib.request.urlopen,
+    timeout: int = 12,
+) -> ModelRelease:
+    try:
+        request = urllib.request.Request(
+            url, headers={
+                "User-Agent": "Russian Braille Editor model update check",
+                "Accept": "application/json",
+            },
+        )
+        with opener(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        return parse_latest_model_release(payload)
+    except SmartAssistError:
+        raise
+    except Exception as exc:
+        raise SmartAssistError(f"Не удалось проверить обновление модели: {exc}") from exc
+
+
+def find_model_update(installed: ModelRelease, latest: ModelRelease) -> ModelRelease | None:
+    """Новая версия — только если изменился сам файл, а не оформление репозитория."""
+
+    if latest.size == installed.size and latest.sha256 == installed.sha256:
+        return None
+    return latest
+
+
+def check_model_update(
+    *, fetched: ModelRelease | None = None,
+    opener: Callable[..., object] = urllib.request.urlopen,
+) -> ModelRelease | None:
+    installed = installed_model_info()
+    if installed is None:
+        raise SmartAssistError("Установленная модель не найдена.")
+    latest = fetched or fetch_latest_model_release(opener=opener)
+    return find_model_update(installed, latest)
+
+
+def install_model_update(
+    release: ModelRelease,
+    *,
+    target: Path | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    opener: Callable[..., object] = urllib.request.urlopen,
+) -> Path:
+    """Скачать новую версию в отдельный файл и заменить старую только после проверки."""
+
+    target = target or model_path()
+    current = installed_model_info(target)
+    if current is not None and current.size == release.size and current.sha256 == release.sha256:
+        return target
+    update = target.with_name(target.name + ".update.gguf")
+    download_model(
+        update, progress=progress, cancel_event=cancel_event, url=release.url,
+        opener=opener, expected_size=release.size, expected_sha256=release.sha256,
+        revision=release.revision,
+    )
+    # download_model уже записал манифест для update-файла; делаем его основным
+    # одновременно и сохраняем новую версию. Старый файл до этого момента цел.
+    os.replace(update, target)
+    _write_manifest(target, release)
+    return target
 
 
 @dataclass(slots=True)
@@ -448,10 +605,7 @@ class LocalSmartEngine:
 
 
 def model_file_verified_for_use() -> bool:
-    try:
-        return model_path().stat().st_size == SMART_MODEL_SIZE
-    except OSError:
-        return False
+    return model_is_installed()
 
 
 def improve_blocks(

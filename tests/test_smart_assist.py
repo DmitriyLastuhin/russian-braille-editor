@@ -6,12 +6,18 @@ import threading
 
 import pytest
 
+import brf_converter.smart_assist as smart_assist
 from brf_converter.smart_assist import (
+    ModelRelease,
     SMART_MODEL_SIZE,
     SmartAssistError,
     SmartDownloadCancelled,
     download_model,
+    find_model_update,
+    install_model_update,
+    installed_model_info,
     model_candidate_acceptable,
+    parse_latest_model_release,
     safe_correct_block,
     sanitize_model_candidate,
 )
@@ -153,3 +159,62 @@ def test_whole_text_sanitizer_removes_invented_particle_but_keeps_word_fix():
     assert cleaned == "Многое из того, что глухие смогли сами узнать, нуждается в разъяснении."
     assert model_candidate_acceptable(old, cleaned)
     assert sanitize_model_candidate(old, old.replace("разъяснении", "разъяснении 2")) is None
+
+
+def test_latest_release_metadata_and_same_file_is_not_an_update():
+    payload = {
+        "sha": "a" * 40,
+        "siblings": [{
+            "rfilename": "YandexGPT-5-Lite-8B-instruct-Q4_K_M.gguf",
+            "size": 123, "lfs": {"size": 123, "sha256": "b" * 64},
+        }],
+    }
+    latest = parse_latest_model_release(payload)
+    assert latest.revision == "a" * 40
+    assert latest.size == 123 and latest.sha256 == "b" * 64
+    assert "resolve/" + "a" * 40 + "/" in latest.url
+    # Изменилось только описание репозитория — скачивать модель заново не надо.
+    renamed = ModelRelease("c" * 40, latest.size, latest.sha256, "https://example.invalid")
+    assert find_model_update(latest, renamed) is None
+    newer = ModelRelease("c" * 40, 124, "c" * 64, "https://example.invalid")
+    assert find_model_update(latest, newer) == newer
+
+
+def test_update_downloads_separately_keeps_old_until_verified_and_remembers_version(tmp_path):
+    old = ModelRelease("1" * 40, 9, hashlib.sha256(b"old-model").hexdigest(), "https://old")
+    new_bytes = b"new-model-content"
+    new = ModelRelease("2" * 40, len(new_bytes), hashlib.sha256(new_bytes).hexdigest(), "https://new")
+    target = tmp_path / "model.gguf"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"old-model")
+    smart_assist._write_manifest(target, old)
+    old_was_present_during_download = []
+
+    class CheckingResponse(_Response):
+        def read(self, n=-1):
+            old_was_present_during_download.append(target.read_bytes() == b"old-model")
+            return super().read(n)
+
+    install_model_update(
+        new, target=target, opener=lambda request, timeout=0: CheckingResponse(new_bytes)
+    )
+    assert all(old_was_present_during_download)
+    assert target.read_bytes() == new_bytes
+    assert installed_model_info(target) == new
+    assert not (tmp_path / "model.gguf.update.gguf").exists()
+    assert (tmp_path / smart_assist.MODEL_MANIFEST_FILENAME).exists()
+
+
+def test_failed_update_verification_keeps_old_model_and_manifest(tmp_path):
+    old = ModelRelease("1" * 40, 9, hashlib.sha256(b"old-model").hexdigest(), "https://old")
+    new = ModelRelease("2" * 40, 9, "0" * 64, "https://new")
+    target = tmp_path / "model.gguf"
+    target.write_bytes(b"old-model")
+    smart_assist._write_manifest(target, old)
+    with pytest.raises(SmartAssistError, match="Контрольная сумма"):
+        install_model_update(
+            new, target=target, opener=lambda request, timeout=0: _Response(b"new-model")
+        )
+    assert target.read_bytes() == b"old-model"
+    assert installed_model_info(target) == old
+    assert not (tmp_path / "model.gguf.update.gguf").exists()
