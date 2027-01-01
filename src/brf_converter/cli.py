@@ -62,7 +62,10 @@ def _expand_inputs(
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="brf-convert",
-        description="Преобразование документов в стандартные файлы BRF для тактильных дисплеев Брайля.",
+        description=(
+            "Преобразование документов в BRL для русского кода Braille eMotion "
+            "и, при необходимости, в стандартный BRF."
+        ),
     )
     p.add_argument("inputs", nargs="+", help="файлы или папки с документами")
     p.add_argument("-o", "--output-dir", help="папка для результатов")
@@ -89,6 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "не создавать BRL для русского кода Braille eMotion "
             "(CP866, однобайтовые клетки)"
+        ),
+    )
+    p.add_argument(
+        "--brf", action="store_true",
+        help=(
+            "дополнительно сохранять стандартный BRF для кода US "
+            "и других устройств"
         ),
     )
     p.add_argument("--overwrite", action="store_true")
@@ -147,6 +157,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.no_russian_brl and not args.brf:
+        print(
+            "Ошибка: не выбран ни один формат Брайля. Уберите --no-russian-brl "
+            "или добавьте --brf.",
+            file=sys.stderr,
+        )
+        return 2
     if not 10 <= args.width <= 80:
         print("Ошибка: ширина должна быть от 10 до 80 ячеек", file=sys.stderr)
         return 2
@@ -167,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
         paragraph_indent=args.indent,
         heading_separators=not args.no_heading_separators,
         top_level_only_separators=not args.all_heading_separators,
+        output_brf=args.brf,
         output_clean_text=not args.no_text,
         output_emotion_text=not args.no_emotion_text,
         output_russian_brl=not args.no_russian_brl,
@@ -183,9 +201,15 @@ def main(argv: list[str] | None = None) -> int:
     def progress(index: int, total: int, result) -> None:
         prefix = f"[{index}/{total}]"
         if result.ok:
-            print(f"{prefix} OK: {result.input_path.name} -> {result.brf_path}")
-            if result.russian_brl_path:
-                print(f"    BRL для русского кода: {result.russian_brl_path}")
+            primary = (
+                result.russian_brl_path
+                or result.brf_path
+                or result.text_path
+                or result.emotion_path
+            )
+            print(f"{prefix} OK: {result.input_path.name} -> {primary}")
+            if result.brf_path and result.russian_brl_path:
+                print(f"    стандартный BRF: {result.brf_path}")
             if result.emotion_path:
                 print(f"    для eMotion: {result.emotion_path}")
             if result.text_path:

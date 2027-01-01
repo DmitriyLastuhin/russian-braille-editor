@@ -29,6 +29,7 @@ class ConversionOptions:
     paragraph_indent: int = 1  # ГОСТ Р 58511-2019: обычный абзац — одна клетка
     heading_separators: bool = True
     top_level_only_separators: bool = True
+    output_brf: bool = True  # библиотека по умолчанию сохраняет оба формата; GUI и CLI — только BRL
     output_clean_text: bool = True
     output_emotion_text: bool = True
     output_russian_brl: bool = True

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from brf_converter.models import ConversionOptions
+from brf_converter.models import ConversionError, ConversionOptions
 from brf_converter.pipeline import convert_file
 from brf_converter.russian_brl import (
     BRAILLE_ASCII,
@@ -86,7 +86,7 @@ def test_pipeline_writes_russian_brl_next_to_brf(tmp_path):
     assert len(encoded) == len(brf)
     assert decode_russian_brl(encoded).encode("ascii") == brf
     assert validate_russian_brl(encoded, allow_form_feed=True) == []
-    # V и Y попали в контрольные одно байтовые клетки, а не пропали.
+    # V и Y попали в контрольные однобайтовые клетки, а не пропали.
     assert b"\x16" in encoded
     assert b"\x19" in encoded
 
@@ -110,18 +110,68 @@ def test_russian_brl_can_be_disabled_and_names_stay_synchronized(tmp_path):
     assert second.russian_brl_path.exists()
 
 
-def test_cli_has_switch_to_skip_russian_brl(tmp_path, capsys):
+def test_can_emit_only_russian_brl_without_brf(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    result = convert_file(
+        source,
+        tmp_path / "out",
+        options=ConversionOptions(output_brf=False),
+    )
+
+    assert result.ok
+    assert result.brf_path is None
+    assert not (tmp_path / "out" / "book-braille.brf").exists()
+    assert result.russian_brl_path and result.russian_brl_path.is_file()
+    assert result.text_path and result.text_path.is_file()
+    assert result.emotion_path and result.emotion_path.is_file()
+    assert validate_russian_brl(
+        result.russian_brl_path.read_bytes(), allow_form_feed=True
+    ) == []
+
+
+def test_conversion_requires_at_least_one_braille_output(tmp_path):
+    source = factory.make_txt(tmp_path / "book.txt")
+    with pytest.raises(ConversionError, match="ни один формат Брайля"):
+        convert_file(
+            source,
+            tmp_path / "out",
+            options=ConversionOptions(output_brf=False, output_russian_brl=False),
+        )
+    assert not (tmp_path / "out" / "book-braille-ru.brl").exists()
+    assert not (tmp_path / "out" / "book-braille.brf").exists()
+
+
+def test_cli_defaults_to_only_russian_brl_and_has_optional_brf(tmp_path, capsys):
     from brf_converter.cli import main
 
     source = factory.make_txt(tmp_path / "book.txt")
-    out = tmp_path / "out"
-    code = main([str(source), "-o", str(out), "--no-russian-brl"])
-    assert code == 0
-    assert (out / "book-braille.brf").is_file()
-    assert not (out / "book-braille-ru.brl").exists()
-    assert "BRL для русского кода" not in capsys.readouterr().out
-
-    code = main([str(source), "-o", str(out), "--overwrite"])
+    out = tmp_path / "default"
+    code = main([str(source), "-o", str(out)])
     assert code == 0
     assert (out / "book-braille-ru.brl").is_file()
-    assert "BRL для русского кода" in capsys.readouterr().out
+    assert not (out / "book-braille.brf").exists()
+    assert "book-braille-ru.brl" in capsys.readouterr().out
+
+    # Нельзя отключить русский BRL, не включив стандартный BRF.
+    code = main([str(source), "-o", str(tmp_path / "none"), "--no-russian-brl"])
+    assert code == 2
+    assert "не выбран ни один формат Брайля" in capsys.readouterr().err
+    assert not (tmp_path / "none").exists()
+
+    # Стандартный BRF остаётся доступен отдельно для кода US и других устройств.
+    out_brf = tmp_path / "brf"
+    code = main([str(source), "-o", str(out_brf), "--no-russian-brl", "--brf"])
+    assert code == 0
+    assert (out_brf / "book-braille.brf").is_file()
+    assert not (out_brf / "book-braille-ru.brl").exists()
+    assert "book-braille.brf" in capsys.readouterr().out
+
+    # При необходимости можно попросить оба формата.
+    out_both = tmp_path / "both"
+    code = main([str(source), "-o", str(out_both), "--brf"])
+    assert code == 0
+    assert (out_both / "book-braille.brf").is_file()
+    assert (out_both / "book-braille-ru.brl").is_file()
+    output = capsys.readouterr().out
+    assert "book-braille-ru.brl" in output
+    assert "стандартный BRF" in output

@@ -156,6 +156,11 @@ def convert_file(
     """
 
     opts = options or ConversionOptions()
+    if not opts.output_brf and not opts.output_russian_brl:
+        raise ConversionError(
+            "не выбран ни один формат Брайля: включите BRL для русского кода "
+            "или стандартный BRF"
+        )
     src = Path(input_path).expanduser().resolve()
     if not src.is_file():
         raise ConversionError(f"файл не найден: {src}")
@@ -232,11 +237,12 @@ def convert_file(
         brf_path, russian_brl_path, text_path, emotion_path = _unique_paths(src, out_dir)
 
     brf_bytes = content.encode("ascii")
-    _write_atomic(brf_path, brf_bytes)
+    if opts.output_brf:
+        _write_atomic(brf_path, brf_bytes)
     result = ConversionResult(
         input_path=src,
         ok=True,
-        brf_path=brf_path,
+        brf_path=brf_path if opts.output_brf else None,
         warnings=_dedupe(warnings),
         block_count=len(blocks),
         line_count=final_line_count,
@@ -274,7 +280,7 @@ def convert_file(
             result.emotion_path = emotion_path
 
     result.warnings = _dedupe(warnings)
-    result.message = f"готово: {final_line_count} строк BRF, {len(blocks)} блоков"
+    result.message = f"готово: {final_line_count} строк Брайля, {len(blocks)} блоков"
     if result.warnings:
         result.message += f", предупреждений: {len(result.warnings)}"
     return result

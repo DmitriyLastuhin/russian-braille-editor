@@ -1286,6 +1286,11 @@ def main(argv: list[str] | None = None) -> int:
                 label="Готовить BRL дл&я русского кода Braille eMotion",
             )
             self.russian_brl_check.SetValue(True)
+            self.brf_check = wx.CheckBox(
+                params_parent,
+                label="Сохранять так&же стандартный BRF",
+            )
+            self.brf_check.SetValue(False)
             self.overwrite_check = wx.CheckBox(
                 params_parent, label="Разре&шить перезапись готовых файлов"
             )
@@ -1312,6 +1317,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.clean_text_check,
                 self.emotion_text_check,
                 self.russian_brl_check,
+                self.brf_check,
                 self.overwrite_check,
                 self.autofix_before_convert_check,
                 self.autofix_autorun_check,
@@ -1380,6 +1386,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("output_clean_text", self.clean_text_check),
                 ("output_emotion_text", self.emotion_text_check),
                 ("output_russian_brl", self.russian_brl_check),
+                ("output_brf", self.brf_check),
                 ("overwrite", self.overwrite_check),
                 ("autofix_before_convert", self.autofix_before_convert_check),
                 ("autofix_autorun", self.autofix_autorun_check),
@@ -1414,6 +1421,7 @@ def main(argv: list[str] | None = None) -> int:
                 "output_clean_text": self.clean_text_check.GetValue(),
                 "output_emotion_text": self.emotion_text_check.GetValue(),
                 "output_russian_brl": self.russian_brl_check.GetValue(),
+                "output_brf": self.brf_check.GetValue(),
                 "overwrite": self.overwrite_check.GetValue(),
                 "autofix_before_convert": self.autofix_before_convert_check.GetValue(),
                 "autofix_autorun": self.autofix_autorun_check.GetValue(),
@@ -1508,7 +1516,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.all_separators_check, self.footnotes_check, self.hyphenation_check,
                 self.emphasis_check, self.inline_footnotes_check, self.toc_check,
                 self.page_numbers_check, self.page_lines_spin, self.clean_text_check,
-                self.emotion_text_check, self.russian_brl_check,
+                self.emotion_text_check, self.russian_brl_check, self.brf_check,
                 self.overwrite_check,
                 self.autofix_before_convert_check,
                 self.autofix_autorun_check,
@@ -1819,6 +1827,7 @@ def main(argv: list[str] | None = None) -> int:
                 paragraph_indent=self.indent_spin.GetValue(),
                 heading_separators=self.separators_check.GetValue(),
                 top_level_only_separators=not self.all_separators_check.GetValue(),
+                output_brf=self.brf_check.GetValue(),
                 output_clean_text=self.clean_text_check.GetValue(),
                 output_emotion_text=self.emotion_text_check.GetValue(),
                 output_russian_brl=self.russian_brl_check.GetValue(),
@@ -1866,6 +1875,17 @@ def main(argv: list[str] | None = None) -> int:
                 return
             self.output_ctrl.SetValue(str(self._out_dir))
             options = self._collect_options()
+            if not options.output_brf and not options.output_russian_brl:
+                wx.MessageBox(
+                    "Не выбран ни один формат Брайля. Включите «Готовить BRL "
+                    "для русского кода Braille eMotion» или «Сохранять также "
+                    "стандартный BRF».",
+                    "Формат Брайля",
+                    wx.OK | wx.ICON_INFORMATION,
+                    self,
+                )
+                self.russian_brl_check.SetFocus()
+                return
             self.cancel_event.clear()
             self.busy = True
             self._done_indices = set()

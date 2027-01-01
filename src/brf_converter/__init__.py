@@ -1,8 +1,8 @@
 """BRF Converter.
 
-The package converts documents with a text layer into clean BRF files using
-Russian literary Braille and a layout suitable for Braille displays which read
-the standard BRF format.
+The package converts documents with a text layer into Russian literary Braille:
+by default directly into Russian-code BRL for Braille eMotion, and optionally
+into standard ASCII BRF for other readers.
 """
 
 __version__ = "2.0.0"
