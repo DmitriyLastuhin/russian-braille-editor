@@ -2,8 +2,8 @@
 
 Обычный путь конвертора читает печатный документ и сам расставляет Брайль.
 Здесь наоборот: файл уже состоит из брайлевских клеток, и его нужно перевести
-из одной кодировки в другую.  Сейчас поддержаны Braille Unicode и стандартный
-BRF (Braille ASCII, США), которые описываются таблицами liblouis из комплекта.
+из одной кодировки в другую.  Сейчас поддержаны Braille Unicode, стандартный
+BRF (Braille ASCII, США) и ГОСТ Р 58511-2019 (российский Брайль, CP866).
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from .gost_table import GOST_TABLE
 from .models import ConversionError
 from .paths import liblouis_tables
 
@@ -23,15 +24,20 @@ class BrailleTranscodeError(ConversionError):
 
 ENCODING_UNICODE = "unicode"
 ENCODING_BRF = "brf"
+ENCODING_GOST = "gost"
+
+_GOST_LABEL = "ГОСТ Р 58511-2019 (Россия, 6 точек)"
 
 SOURCE_CHOICES: tuple[tuple[str, str], ...] = (
     (ENCODING_UNICODE, "Braille Unicode (8 точек)"),
     (ENCODING_BRF, "BRF — Braille ASCII (США, 6 точек)"),
+    (ENCODING_GOST, _GOST_LABEL),
 )
 
 TARGET_CHOICES: tuple[tuple[str, str], ...] = (
     (ENCODING_BRF, "BRF для Braille eMotion — Braille ASCII, США"),
     (ENCODING_UNICODE, "Braille Unicode (8 точек)"),
+    (ENCODING_GOST, _GOST_LABEL),
 )
 
 _BRL_FIRST = 0x2800
@@ -122,6 +128,58 @@ def _brf_tables() -> tuple[dict[str, int], dict[int, str]]:
     return char_to_mask, mask_to_char
 
 
+def _gost_rank(char: str) -> tuple[int, int]:
+    """Порядок предпочтения при выборе символа для неоднозначной клетки.
+
+    Одна клетка в ГОСТ-кодировке может значить и букву, и цифру, и знак.
+    Для обратной записи из клеток выбираем русскую букву, затем цифру,
+    латинскую букву и только потом знак.  На саму клетку выбор не влияет.
+    """
+
+    if char in "абвгдеёжзийклмнопрстуфхцчшщъыьэюя":
+        return (0, ord(char))
+    if char in "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ":
+        return (1, ord(char))
+    if char.isdigit():
+        return (2, ord(char))
+    if "a" <= char <= "z":
+        return (3, ord(char))
+    if "A" <= char <= "Z":
+        return (4, ord(char))
+    return (5, ord(char))
+
+
+@lru_cache(maxsize=1)
+def _gost_tables() -> tuple[dict[str, int], dict[int, str]]:
+    """Разобрать таблицу ГОСТ Р 58511-2019 и построить обратное соответствие."""
+
+    char_to_mask: dict[str, int] = {}
+    candidates: dict[int, list[str]] = {}
+    for token in GOST_TABLE.split():
+        code, mask = token.split(":")
+        char = chr(int(code, 16))
+        value = int(mask, 16)
+        char_to_mask[char] = value
+        candidates.setdefault(value, []).append(char)
+    if len(char_to_mask) != 222:
+        raise BrailleTranscodeError(
+            f"таблица ГОСТ-кодировки повреждена: {len(char_to_mask)} соответствий"
+        )
+    mask_to_char: dict[int, str] = {}
+    for mask, chars in candidates.items():
+        if mask == 0:
+            continue  # пустая клетка записывается обычным пробелом
+        mask_to_char[mask] = min(chars, key=_gost_rank)
+    mask_to_char[0] = " "
+    missing = [mask for mask in range(64) if mask not in mask_to_char]
+    if missing:
+        raise BrailleTranscodeError(
+            "в таблице ГОСТ-кодировки не хватает шеститочечных клеток: "
+            + ", ".join(str(mask) for mask in missing)
+        )
+    return char_to_mask, mask_to_char
+
+
 def _describe_position(text: str, index: int) -> str:
     line = text.count("\n", 0, index) + 1
     start = text.rfind("\n", 0, index) + 1
@@ -139,6 +197,11 @@ def _unknown_character(text: str, index: int, char: str, source: str) -> Braille
         return BrailleTranscodeError(
             "файл не является готовым Braille Unicode: "
             f"{_describe_position(text, index)} найден обычный символ {what}"
+        )
+    if source == ENCODING_GOST:
+        return BrailleTranscodeError(
+            "в ГОСТ-кодировке найден символ, которого нет в её таблице: "
+            f"{_describe_position(text, index)} {what}"
         )
     return BrailleTranscodeError(
         "в BRF найдено недопустимое для Braille ASCII: "
@@ -182,6 +245,25 @@ def brf_to_cells(text: str) -> str:
         mask = char_to_mask.get(char)
         if mask is None:
             raise _unknown_character(text, index, char, ENCODING_BRF)
+        result.append(chr(_BRL_FIRST + mask))
+    return "".join(result)
+
+
+def gost_to_cells(text: str) -> str:
+    """Перевести русскую ГОСТ-кодировку (CP866) в клетки Unicode Брайля."""
+
+    char_to_mask, _ = _gost_tables()
+    result: list[str] = []
+    for index, char in enumerate(text):
+        if char in "\r\n\f":
+            result.append(char)
+            continue
+        if char == " ":
+            result.append("\u2800")
+            continue
+        mask = char_to_mask.get(char)
+        if mask is None:
+            raise _unknown_character(text, index, char, ENCODING_GOST)
         result.append(chr(_BRL_FIRST + mask))
     return "".join(result)
 
@@ -231,6 +313,45 @@ def cells_to_brf(cells: str) -> tuple[str, list[str]]:
     return "".join(result), warnings
 
 
+def cells_to_gost(cells: str) -> tuple[str, list[str]]:
+    """Перевести клетки Unicode в ГОСТ-кодировку (CP866).
+
+    Если восьмиточечной клетки нет в таблице ГОСТ, точки 7 и 8 снимаются.
+    Пустая клетка записывается обычным пробелом.
+    """
+
+    _, mask_to_char = _gost_tables()
+    result: list[str] = []
+    lowered = 0
+    for index, char in enumerate(cells):
+        if char in "\r\n\f":
+            result.append(char)
+            continue
+        code = ord(char)
+        if not _BRL_FIRST <= code <= _BRL_LAST:
+            raise BrailleTranscodeError(
+                "во внутреннем тексте перекодировки найден неожиданный символ "
+                f"{_describe_position(cells, index)}: {ord(char):04X}"
+            )
+        mask = code - _BRL_FIRST
+        mapped = mask_to_char.get(mask)
+        if mapped is None:
+            six = mask & 0x3F
+            mapped = mask_to_char.get(six)
+            if mapped is None:
+                raise BrailleTranscodeError(
+                    "для клетки с точками " + str(mask) + " в ГОСТ-кодировке нет символа"
+                )
+            lowered += 1
+        result.append(mapped)
+    warnings: list[str] = []
+    if lowered:
+        warnings.append(
+            f"точки 7 и 8 не переданы в ГОСТ-кодировку: сняты у {lowered} клеток"
+        )
+    return "".join(result), warnings
+
+
 def convert_cells(text: str, source: str, target: str) -> tuple[str, list[str]]:
     """Перекодировать текст из одной поддерживаемой кодировки в другую."""
 
@@ -244,13 +365,17 @@ def convert_cells(text: str, source: str, target: str) -> tuple[str, list[str]]:
         )
     if source == ENCODING_UNICODE:
         cells = unicode_to_cells(text)
-    else:
+    elif source == ENCODING_BRF:
         cells = brf_to_cells(text)
+    else:
+        cells = gost_to_cells(text)
     if not cells:
         raise BrailleTranscodeError("файл не содержит брайлевских знаков")
     if target == ENCODING_BRF:
         return cells_to_brf(cells)
-    return cells_to_unicode(cells), []
+    if target == ENCODING_UNICODE:
+        return cells_to_unicode(cells), []
+    return cells_to_gost(cells)
 
 
 def _decode_input(data: bytes, source: str) -> str:
@@ -273,6 +398,15 @@ def _decode_input(data: bytes, source: str) -> str:
         raise BrailleTranscodeError(
             "Braille Unicode нужно сохранять в UTF-8 (можно с BOM) или UTF-16"
         )
+    if source == ENCODING_GOST:
+        try:
+            return data.decode("cp866")
+        except UnicodeDecodeError as exc:
+            raise BrailleTranscodeError(
+                "ГОСТ-кодировка должна содержать байты CP866; "
+                f"встретился недопустимый байт 0x{data[exc.start]:02X} "
+                f"в позиции {exc.start + 1}"
+            ) from exc
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
     try:
@@ -285,8 +419,12 @@ def _decode_input(data: bytes, source: str) -> str:
 
 
 def _output_path(input_path: Path, output_dir: Path, target: str, overwrite: bool) -> Path:
-    suffix = ".brf" if target == ENCODING_BRF else ".txt"
-    middle = "-braille" if target == ENCODING_BRF else "-unicode"
+    if target == ENCODING_BRF:
+        suffix, middle = ".brf", "-braille"
+    elif target == ENCODING_UNICODE:
+        suffix, middle = ".txt", "-unicode"
+    else:
+        suffix, middle = ".txt", "-gost"
     candidate = output_dir / f"{input_path.stem}{middle}{suffix}"
     if overwrite or not candidate.exists():
         return candidate
@@ -325,9 +463,15 @@ def transcode_file(
     text = _decode_input(src.read_bytes(), source)
     converted, warnings = convert_cells(text, source, target)
     out_path = _output_path(src, out_dir, target, overwrite)
-    _write_atomic(out_path, converted.encode("utf-8" if target == ENCODING_UNICODE else "ascii"))
+    if target == ENCODING_UNICODE:
+        output_encoding = "utf-8"
+    elif target == ENCODING_BRF:
+        output_encoding = "ascii"
+    else:
+        output_encoding = "cp866"
+    _write_atomic(out_path, converted.encode(output_encoding))
     cells = sum(1 for char in text if _BRL_FIRST <= ord(char) <= _BRL_LAST)
-    if source == ENCODING_BRF:
+    if source in (ENCODING_BRF, ENCODING_GOST):
         cells = sum(1 for char in text if char not in "\r\n\f")
     return BrailleTranscodeResult(
         input_path=src,

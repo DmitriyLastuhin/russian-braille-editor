@@ -6,12 +6,15 @@ import pytest
 
 from brf_converter.braille_transcode import (
     ENCODING_BRF,
+    ENCODING_GOST,
     ENCODING_UNICODE,
     BrailleTranscodeError,
     brf_to_cells,
     cells_to_brf,
+    cells_to_gost,
     convert_cells,
     expand_inputs,
+    gost_to_cells,
     transcode_file,
     transcode_many,
     unicode_to_cells,
@@ -212,3 +215,97 @@ def test_cli_braille_mode_reports_failures_and_rejects_same_encoding(tmp_path, c
     )
     assert code == 2
     assert "совпадают" in capsys.readouterr().err
+
+
+def test_gost_letters_punctuation_and_spaces_map_to_expected_cells():
+    assert gost_to_cells("привет мир") == _first_unicode_line()
+    assert gost_to_cells("а") == "\u2801"  # точка 1
+    assert gost_to_cells("А") == "\u2841"  # точки 1 и 7
+    assert gost_to_cells("б, в!") == "\u2803\u2802\u2800\u283a\u2816"
+    assert gost_to_cells(" ") == "\u2800"
+
+
+def _first_unicode_line() -> str:
+    return (SAMPLES / "unicode-check" / "01-braille-words.txt").read_text(
+        encoding="utf-8"
+    ).splitlines()[0]
+
+
+def test_gost_to_brf_probe_words_match_the_unicode_sample():
+    source = "привет мир\r\nпроверка связи\r\n"
+    result, warnings = convert_cells(source, ENCODING_GOST, ENCODING_BRF)
+    assert warnings == []
+    assert result == "PRIWET MIR\r\nPROWERKA SW$ZI\r\n"
+
+
+def test_gost_round_trip_of_full_unicode_book_preserves_all_cells():
+    source = _unicode_sample()
+    gost, warnings = convert_cells(source, ENCODING_UNICODE, ENCODING_GOST)
+    assert warnings == []
+    back, warnings2 = convert_cells(gost, ENCODING_GOST, ENCODING_UNICODE)
+    assert warnings2 == []
+    assert back == source
+
+
+def test_brf_to_gost_and_back_preserves_the_book():
+    source = _brf_sample()
+    gost, warnings = convert_cells(source, ENCODING_BRF, ENCODING_GOST)
+    assert warnings == []
+    back, warnings2 = convert_cells(gost, ENCODING_GOST, ENCODING_BRF)
+    assert warnings2 == []
+    assert back == source
+
+
+def test_gost_table_covers_both_cases_and_every_six_dot_cell():
+    from brf_converter.gost_table import GOST_TABLE
+
+    pairs = [token.split(":") for token in GOST_TABLE.split()]
+    masks = {int(mask, 16) for _, mask in pairs}
+    assert len(pairs) == 222
+    assert set(range(64)) <= masks
+    assert gost_to_cells("абвгдеёжзийклмнопрстуфхцчшщъыьэюя") != gost_to_cells(
+        "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+    )
+
+
+def test_gost_rejects_characters_outside_its_table():
+    with pytest.raises(BrailleTranscodeError) as error:
+        gost_to_cells("привет\tмир")
+    assert "ГОСТ-кодировке" in str(error.value)
+    assert "строка 1" in str(error.value)
+
+
+def test_transcode_file_gost_to_brf_writes_ascii(tmp_path):
+    source = tmp_path / "gost-probe.brf"
+    source.write_bytes("привет мир\r\n".encode("cp866"))
+    result = transcode_file(source, tmp_path, source=ENCODING_GOST, target=ENCODING_BRF)
+    assert result.ok and result.output_path.name == "gost-probe-braille.brf"
+    assert result.output_path.read_bytes() == b"PRIWET MIR\r\n"
+
+
+def test_transcode_file_brf_to_gost_writes_cp866(tmp_path):
+    source = tmp_path / "book.brf"
+    source.write_bytes(b"PRIWET MIR\r\n")
+    result = transcode_file(source, tmp_path, source=ENCODING_BRF, target=ENCODING_GOST)
+    assert result.ok and result.output_path.name == "book-gost.txt"
+    text = result.output_path.read_bytes().decode("cp866")
+    assert text == "привет мир\r\n"
+
+
+def test_gost_eight_dot_cell_falls_back_to_six_dots_with_warning():
+    # Маска 0x41 есть в таблице (заглавная А), а 0xC0 (точки 7+8) — нет.
+    result, warnings = cells_to_gost("\u28c0")
+    assert result == " " or len(result) == 1
+    assert warnings and "7" in warnings[0] and "8" in warnings[0]
+
+
+def test_cli_gost_default_target_is_brf(tmp_path, capsys):
+    from brf_converter.cli import main
+
+    source = tmp_path / "gost-probe.txt"
+    source.write_bytes("привет мир\r\n".encode("cp866"))
+    out = tmp_path / "out"
+    code = main([str(source), "-o", str(out), "--braille-source", "gost"])
+    assert code == 0
+    assert (out / "gost-probe-braille.brf").read_bytes() == b"PRIWET MIR\r\n"
+    assert "1 из 1" in capsys.readouterr().out

@@ -7,6 +7,7 @@ from pathlib import Path
 from . import __version__
 from .braille_transcode import (
     ENCODING_BRF,
+    ENCODING_GOST,
     ENCODING_UNICODE,
     expand_inputs as expand_braille_inputs,
     transcode_many,
@@ -99,18 +100,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--braille-source",
-        choices=[ENCODING_UNICODE, ENCODING_BRF],
+        choices=[ENCODING_UNICODE, ENCODING_BRF, ENCODING_GOST],
         help=(
             "входные файлы — уже готовый Брайль: unicode (Braille Unicode) "
-            "или brf (Braille ASCII); документы при этом не разбираются"
+            "brf (Braille ASCII) или gost (ГОСТ Р 58511-2019, CP866); "
+            "документы при этом не разбираются"
         ),
     )
     p.add_argument(
         "--braille-target",
-        choices=[ENCODING_UNICODE, ENCODING_BRF],
+        choices=[ENCODING_UNICODE, ENCODING_BRF, ENCODING_GOST],
         help=(
-            "во что перекодировать готовый Брайль; по умолчанию — "
-            "в противоположную из unicode/brf"
+            "во что перекодировать готовый Брайль; по умолчанию: "
+            "для Unicode — BRF, для BRF — Unicode, для ГОСТ — BRF"
         ),
     )
     p.add_argument("--version", action="version", version="%(prog)s " + __version__)
@@ -191,7 +193,7 @@ def _run_braille_transcode(args) -> int:
     source = args.braille_source
     target = args.braille_target
     if not target:
-        target = ENCODING_BRF if source == ENCODING_UNICODE else ENCODING_UNICODE
+        target = ENCODING_UNICODE if source == ENCODING_BRF else ENCODING_BRF
     if target == source:
         print(
             "Ошибка: исходная и выходная кодировки совпадают — выберите другую",

@@ -41,3 +41,13 @@
 Тексты лицензий spylls, pymorphy3, pymorphy3-dicts-ru, DAWG2-Python и русского словаря находятся в `assets/dictionaries/` (`LICENSE-MPL-2.0-spylls.txt`, `LICENSE-pymorphy3.txt`, `LICENSE-pymorphy3-dicts-ru.txt`, `LICENSE-dawg2-python.txt`, `README_ru_RU.txt`). Словарь ru_RU и spylls используются без изменений.
 
 Компоненты используются без изменений. Исходный код конвертора открыт; при распространении бинарной сборки действуют условия AGPLv3.
+
+## Таблица ГОСТ-кодировки
+
+Файл `src/brf_converter/gost_table.py` содержит 222 фактические пары
+«символ CP866 — клетка Брайля» для ГОСТ Р 58511-2019. Они воспроизводят
+таблицу `data/gost.json` проекта Braille Encoding Converter
+(https://github.com/Futyn-Maker/brlc-converter, автор Андрей Якубой,
+версия 2026.09.30). Отдельная лицензия у этого репозитория не указана;
+исходный код brlc-converter не заимствован, указаны автор и источник
+фактических данных.
