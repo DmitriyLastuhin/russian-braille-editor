@@ -1,4 +1,4 @@
-"""BRF Converter.
+"""Русский редактор Брайля / Russian Braille Editor.
 
 The package converts documents with a text layer into Russian literary Braille:
 by default directly into Russian-code BRL for Braille eMotion, and optionally

@@ -66,7 +66,7 @@ def _expand_inputs(
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="brf-convert",
+        prog="russian-braille-editor",
         description=(
             "Преобразование документов в русский BRL для Braille eMotion. "
             "По умолчанию создаётся только основной формат Брайля."

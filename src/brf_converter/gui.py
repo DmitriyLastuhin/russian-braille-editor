@@ -8,6 +8,13 @@ from pathlib import Path
 
 from . import __version__
 from .autofix import auto_fix_blocks
+from .branding import (
+    APP_NAME,
+    APP_NAME_EN,
+    APP_TAGLINE,
+    APP_TAGLINE_EN,
+    APP_TITLE,
+)
 from .drafts import load_draft, remove_draft, save_draft
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
 from .folder_layout import output_subdir, unique_folder_label
@@ -1136,7 +1143,7 @@ def main(argv: list[str] | None = None) -> int:
         def __init__(self) -> None:
             super().__init__(
                 None,
-                title="BRF Converter — документы в Брайль",
+                title=APP_TITLE,
                 size=(1000, 900),
             )
             self.SetMinSize((760, 640))
@@ -1148,7 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
             self.edited_documents: dict[Path, tuple[list[Block], list[str]]] = {}
             self.output_subdirs: dict[Path, Path] = {}
             self._folder_labels: set[str] = set()
-            self._out_dir = Path.home() / "Documents" / "BRF Converter"
+            self._out_dir = Path.home() / "Documents" / APP_NAME
             icon = app_icon_path()
             if icon.is_file():
                 try:
@@ -1170,19 +1177,24 @@ def main(argv: list[str] | None = None) -> int:
             panel = wx.Panel(self)
             root = wx.BoxSizer(wx.VERTICAL)
 
-            title = wx.StaticText(panel, label="BRF Converter")
+            title = wx.StaticText(panel, label=APP_NAME)
             font = title.GetFont()
             font.SetPointSize(font.GetPointSize() + 3)
             font.SetWeight(wx.FONTWEIGHT_BOLD)
             title.SetFont(font)
             root.Add(title, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
+            title_en = wx.StaticText(panel, label=APP_NAME_EN)
+            root.Add(title_en, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
             self.intro = intro = wx.StaticText(
                 panel,
                 label=(
                     "Выберите один или несколько документов. Конвертор извлечёт текст, "
-                    "очистит его и создаст стандартный файл BRF, обычный очищенный TXT "
-                    "и TXT для встроенного переводчика eMotion. Исходные файлы не изменяются."
+                    "очистит его и создаст выбранный основной файл Брайля: русский BRL "
+                    "для eMotion или стандартный BRF. Очищенный TXT и TXT для встроенного "
+                    "переводчика eMotion можно дополнительно включить флажками. "
+                    "Исходные файлы не изменяются."
                 ),
             )
             intro.Wrap(920)
@@ -1846,9 +1858,11 @@ def main(argv: list[str] | None = None) -> int:
 
         def _about(self) -> None:
             wx.MessageBox(
-                f"BRF Converter\nВерсия {__version__}\n\n"
-                "Русский литературный Брайль, стандартный BRF и BRL для русского кода "
-                "Braille eMotion, очистка текста и пакетная обработка.",
+                f"{APP_NAME}\n{APP_NAME_EN}\n\n"
+                f"Версия {__version__}\n\n"
+                f"{APP_TAGLINE}.\n{APP_TAGLINE_EN}.\n\n"
+                "Русский литературный Брайль: BRL для русского кода eMotion "
+                "или стандартный BRF; проверка и редактирование текста.",
                 "О программе",
                 wx.OK | wx.ICON_INFORMATION,
                 self,
@@ -2138,8 +2152,8 @@ def main(argv: list[str] | None = None) -> int:
 
     class ConverterApp(wx.App):
         def OnInit(self) -> bool:
-            self.SetAppName("BRF Converter")
-            self.SetAppDisplayName("BRF Converter")
+            self.SetAppName(APP_NAME_EN)
+            self.SetAppDisplayName(APP_NAME)
             self.frame = ConverterFrame()
             self.SetTopWindow(self.frame)
             self.frame.Show()

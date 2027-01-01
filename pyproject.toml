@@ -3,9 +3,9 @@ requires = ["setuptools>=65"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "brf-converter"
+name = "russian-braille-editor"
 version = "2.0.0"
-description = "Windows-конвертор документов в BRL для русского кода Braille eMotion и стандартные файлы BRF"
+description = "Русский редактор Брайля / Russian Braille Editor — документы в BRL для eMotion и стандартный BRF, проверка и правка текста"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -26,8 +26,8 @@ dependencies = [
 ]
 
 [project.scripts]
-brf-convert = "brf_converter.cli:main"
-brf-convert-gui = "brf_converter.gui:main"
+russian-braille-editor = "brf_converter.cli:main"
+russian-braille-editor-gui = "brf_converter.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

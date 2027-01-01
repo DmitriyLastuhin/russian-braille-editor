@@ -20,7 +20,7 @@ if (Test-Path -LiteralPath $versionFile) {
     }
 }
 $next = $beta + 1
-$slug = 'brf-converter'
+$slug = 'russian-braille-editor'
 $artifactName = "$slug-beta-$next.zip"
 Write-Output "Сборка беты ${next}: $artifactName"
 
@@ -37,8 +37,8 @@ if (-not $SkipTests) {
 & $py -m PyInstaller --noconfirm --clean 'brf_converter.spec'
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller завершился с ошибкой.' }
 
-$dist = Join-Path $root 'dist\BRF Converter'
-$exe = Join-Path $dist 'BRF Converter.exe'
+$dist = Join-Path $root 'dist\Русский редактор Брайля'
+$exe = Join-Path $dist 'Русский редактор Брайля.exe'
 $louis = Join-Path $dist '_internal\tools\liblouis\bin\lou_translate.exe'
 $table = Join-Path $dist '_internal\tools\liblouis\share\liblouis\tables\ru-litbrl.ctb'
 if (-not ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $louis) -and (Test-Path -LiteralPath $table))) {
@@ -78,7 +78,7 @@ if ($LASTEXITCODE -ne 0 -or -not $remote) {
     $repo = "DmitriyLastuhin/$slug"
     & gh repo view $repo *> $null
     if ($LASTEXITCODE -ne 0) {
-        & gh repo create $repo --public --source $root --remote origin --description 'Windows-конвертор документов в стандартный Брайль BRF для тактильных дисплеев'
+        & gh repo create $repo --public --source $root --remote origin --description 'Русский редактор Брайля / Russian Braille Editor — документы в русский BRL и BRF, проверка и правка текста'
         if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать репозиторий GitHub.' }
     } else {
         git remote add origin "https://github.com/$repo.git"
@@ -86,7 +86,7 @@ if ($LASTEXITCODE -ne 0 -or -not $remote) {
 }
 
 git add -A
-git commit -m "Бета ${next}: BRF Converter" 2>$null
+git commit -m "Бета ${next}: Русский редактор Брайля" 2>$null
 if ($LASTEXITCODE -ne 0) {
     # An unchanged tree is acceptable for a repeat verification build.
     $dirty = & git status --porcelain

@@ -22,7 +22,7 @@ if ($init -notmatch ('__version__\s*=\s*"' + [regex]::Escape($version) + '"')) {
 }
 
 $tag = "v$version"
-$repo = 'DmitriyLastuhin/brf-converter'
+$repo = 'DmitriyLastuhin/russian-braille-editor'
 $branch = (& git branch --show-current).Trim()
 if ($branch -ne 'beta') {
     throw "Release must be started from beta, now: $branch"
@@ -30,7 +30,7 @@ if ($branch -ne 'beta') {
 
 $releaseDir = Join-Path $root 'releases'
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-$artifactName = "brf-converter-$version.zip"
+$artifactName = "russian-braille-editor-$version.zip"
 $zip = Join-Path $releaseDir $artifactName
 $checks = Join-Path $releaseDir "SHA256SUMS-$version.txt"
 $notes = Join-Path $root 'CHANGELOG.md'
@@ -59,8 +59,8 @@ if (-not $SkipTests) {
 
 & $py -m PyInstaller --noconfirm --clean 'brf_converter.spec'
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
-$dist = Join-Path $root 'dist\BRF Converter'
-$exe = Join-Path $dist 'BRF Converter.exe'
+$dist = Join-Path $root 'dist\Русский редактор Брайля'
+$exe = Join-Path $dist 'Русский редактор Брайля.exe'
 if (-not (Test-Path -LiteralPath $exe)) {
     throw 'Built EXE not found.'
 }
@@ -77,7 +77,7 @@ $ErrorActionPreference = 'Continue'
 if ($LASTEXITCODE -ne 0) { throw 'git add failed.' }
 $dirty = & git status --porcelain
 if ($dirty) {
-    & git commit -m "Release $version`: BRF Converter"
+    & git commit -m "Release $version`: Русский редактор Брайля"
     if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
 }
 
@@ -93,7 +93,7 @@ if ($tagExistsNow) {
     }
     Write-Output "Resuming: local tag $tag already points to $head; reusing it."
 } else {
-    & git tag -a $tag -m "BRF Converter $version"
+    & git tag -a $tag -m "Русский редактор Брайля / Russian Braille Editor $version"
     if ($LASTEXITCODE -ne 0) { throw "Cannot create tag $tag." }
 }
 
@@ -102,7 +102,7 @@ if ($tagExistsNow) {
 Invoke-GitHubPush -PushArguments @('origin', 'beta')
 Invoke-GitHubPush -PushArguments @('origin', $tag)
 
-$releaseUrl = & gh release create $tag $zip $checks --repo $repo --verify-tag --title "BRF Converter $version" --notes-file $notes
+$releaseUrl = & gh release create $tag $zip $checks --repo $repo --verify-tag --title "Русский редактор Брайля / Russian Braille Editor $version" --notes-file $notes
 if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
 Write-Output "Published: $releaseUrl"
 exit 0
