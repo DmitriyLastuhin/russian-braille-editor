@@ -7,14 +7,17 @@ import pytest
 from brf_converter.braille_transcode import (
     ENCODING_BRF,
     ENCODING_GOST,
+    ENCODING_LOGOS,
     ENCODING_UNICODE,
     BrailleTranscodeError,
     brf_to_cells,
     cells_to_brf,
     cells_to_gost,
+    cells_to_logos,
     convert_cells,
     expand_inputs,
     gost_to_cells,
+    logos_to_cells,
     transcode_file,
     transcode_many,
     unicode_to_cells,
@@ -308,4 +311,75 @@ def test_cli_gost_default_target_is_brf(tmp_path, capsys):
     code = main([str(source), "-o", str(out), "--braille-source", "gost"])
     assert code == 0
     assert (out / "gost-probe-braille.brf").read_bytes() == b"PRIWET MIR\r\n"
+    assert "1 из 1" in capsys.readouterr().out
+
+
+def test_logos_letters_match_and_differ_from_gost_on_symbols():
+    assert logos_to_cells("привет мир") == _first_unicode_line()
+    assert logos_to_cells("$") == chr(0x2800 + 0x30)
+    assert gost_to_cells("$") == chr(0x2800 + 0x19)
+    masks = [0x30, 0x39, 0x18, 0x2C, 0x3C, 0x08, 0x10, 0x28, 0x20, 0x3B]
+    symbols = "$&[\\]^_{}~"
+    assert logos_to_cells(symbols) == "".join(chr(0x2800 + m) for m in masks)
+
+
+def test_logos_table_covers_all_six_dot_cells_and_has_161_pairs():
+    from brf_converter.logos_table import LOGOS_TABLE
+
+    pairs = [token.split(":") for token in LOGOS_TABLE.split()]
+    masks = {int(mask, 16) for _, mask in pairs}
+    assert len(pairs) == 161
+    assert set(range(64)) <= masks
+
+
+def test_logos_round_trip_of_full_unicode_book_preserves_all_cells():
+    source = _unicode_sample()
+    logos, warnings = convert_cells(source, ENCODING_UNICODE, ENCODING_LOGOS)
+    assert warnings == []
+    back, warnings2 = convert_cells(logos, ENCODING_LOGOS, ENCODING_UNICODE)
+    assert warnings2 == []
+    assert back == source
+
+
+def test_brf_to_logos_and_back_preserves_the_book():
+    source = _brf_sample()
+    logos, warnings = convert_cells(source, ENCODING_BRF, ENCODING_LOGOS)
+    assert warnings == []
+    back, warnings2 = convert_cells(logos, ENCODING_LOGOS, ENCODING_BRF)
+    assert warnings2 == []
+    assert back == source
+
+
+def test_logos_rejects_character_missing_from_its_table():
+    with pytest.raises(BrailleTranscodeError) as error:
+        logos_to_cells("привет № мир")
+    assert "кодировке Logos" in str(error.value)
+    assert "строка 1" in str(error.value)
+
+
+def test_transcode_file_logos_to_brf_writes_ascii(tmp_path):
+    source = tmp_path / "logos-probe.txt"
+    source.write_bytes("привет мир\r\n".encode("cp866"))
+    result = transcode_file(source, tmp_path, source=ENCODING_LOGOS, target=ENCODING_BRF)
+    assert result.ok and result.output_path.name == "logos-probe-braille.brf"
+    assert result.output_path.read_bytes() == b"PRIWET MIR\r\n"
+
+
+def test_transcode_file_brf_to_logos_writes_cp866(tmp_path):
+    source = tmp_path / "book.brf"
+    source.write_bytes(b"PRIWET MIR\r\n")
+    result = transcode_file(source, tmp_path, source=ENCODING_BRF, target=ENCODING_LOGOS)
+    assert result.ok and result.output_path.name == "book-logos.txt"
+    assert result.output_path.read_bytes().decode("cp866") == "привет мир\r\n"
+
+
+def test_cli_logos_default_target_is_brf(tmp_path, capsys):
+    from brf_converter.cli import main
+
+    source = tmp_path / "logos-probe.txt"
+    source.write_bytes("привет мир\r\n".encode("cp866"))
+    out = tmp_path / "out"
+    code = main([str(source), "-o", str(out), "--braille-source", "logos"])
+    assert code == 0
+    assert (out / "logos-probe-braille.brf").read_bytes() == b"PRIWET MIR\r\n"
     assert "1 из 1" in capsys.readouterr().out

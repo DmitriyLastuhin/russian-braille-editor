@@ -8,6 +8,7 @@ from . import __version__
 from .braille_transcode import (
     ENCODING_BRF,
     ENCODING_GOST,
+    ENCODING_LOGOS,
     ENCODING_UNICODE,
     expand_inputs as expand_braille_inputs,
     transcode_many,
@@ -100,19 +101,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--braille-source",
-        choices=[ENCODING_UNICODE, ENCODING_BRF, ENCODING_GOST],
+        choices=[ENCODING_UNICODE, ENCODING_BRF, ENCODING_GOST, ENCODING_LOGOS],
         help=(
             "входные файлы — уже готовый Брайль: unicode (Braille Unicode) "
-            "brf (Braille ASCII) или gost (ГОСТ Р 58511-2019, CP866); "
+            "brf (Braille ASCII), gost (ГОСТ Р 58511-2019) "
+            "или logos (Logos, CP866); "
             "документы при этом не разбираются"
         ),
     )
     p.add_argument(
         "--braille-target",
-        choices=[ENCODING_UNICODE, ENCODING_BRF, ENCODING_GOST],
+        choices=[ENCODING_UNICODE, ENCODING_BRF, ENCODING_GOST, ENCODING_LOGOS],
         help=(
             "во что перекодировать готовый Брайль; по умолчанию: "
-            "для Unicode — BRF, для BRF — Unicode, для ГОСТ — BRF"
+            "для Unicode — BRF, для BRF — Unicode, для ГОСТ и Logos — BRF"
         ),
     )
     p.add_argument("--version", action="version", version="%(prog)s " + __version__)
