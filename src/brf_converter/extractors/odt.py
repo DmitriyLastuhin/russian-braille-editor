@@ -27,7 +27,12 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
-def extract_odt(path: Path, *, inline_footnotes: bool = False) -> Extraction:
+def extract_odt(
+    path: Path,
+    *,
+    inline_footnotes: bool = False,
+    include_note_references: bool = True,
+) -> Extraction:
     with zipfile.ZipFile(path) as zf:
         if "META-INF/manifest.xml" in zf.namelist():
             manifest = zf.read("META-INF/manifest.xml").decode("utf-8", "ignore")
@@ -110,7 +115,8 @@ def extract_odt(path: Path, *, inline_footnotes: bool = False) -> Extraction:
                         parts.append(f" (сноска: {note_text})")
                     else:
                         notes.append(note_text)
-                        parts.append(f"[{len(notes)}]")
+                        if include_note_references:
+                            parts.append(f"[{len(notes)}]")
             elif name == "line-break":
                 parts.append("\n")
             elif name == "tab":

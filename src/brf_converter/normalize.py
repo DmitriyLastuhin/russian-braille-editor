@@ -31,8 +31,10 @@ _INVISIBLE = (
 
 _MULTISPACE_RE = re.compile(r" {2,}")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r" +([,.;:!?…])")
-_SPACE_AFTER_OPEN_RE = re.compile(r"([(«„“\\[]+) +")
-_SPACE_BEFORE_CLOSE_RE = re.compile(r" +([)»”\\]])")
+# “ и ‘ могут быть и открывающими, и закрывающими („…“ и ‚…‘), поэтому
+# пробелы вокруг них убирает уже разбор направления в russian_rules.py.
+_SPACE_AFTER_OPEN_RE = re.compile(r"([(\[{«„‚]+) +")
+_SPACE_BEFORE_CLOSE_RE = re.compile(r" +([)\]»”}])")
 
 
 def normalize_inline(text: str) -> tuple[str, list[str]]:

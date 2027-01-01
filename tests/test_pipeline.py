@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -400,3 +401,35 @@ def test_legacy_doc_end_to_end(tmp_path):
     assert validate_brf(
         result.brf_path.read_text("ascii"), allow_form_feed=True
     ) == []
+
+
+def test_disabled_footnotes_do_not_delete_bracketed_text_or_real_heading(tmp_path):
+    source = factory.make_odt(tmp_path / "notes.odt")
+    with zipfile.ZipFile(source) as archive:
+        entries = {info.filename: archive.read(info.filename) for info in archive.infolist()}
+    old = "Первый абзац ODT".encode("utf-8")
+    new = "В [2024] году первый абзац ODT".encode("utf-8")
+    entries["content.xml"] = entries["content.xml"].replace(old, new)
+    with zipfile.ZipFile(source, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+
+    result = convert_file(
+        source,
+        tmp_path / "out",
+        options=all_outputs(include_footnotes=False),
+    )
+    clean = result.text_path.read_text("utf-8-sig")
+    assert "В [2024] году первый абзац ODT" in clean
+    assert "Текст примечания." not in clean
+    assert "Абзац с примечанием." in clean
+    assert "[1]" not in clean
+
+    markdown = tmp_path / "real-heading.md"
+    markdown.write_text("# Примечания\n\nОбычный текст без сносок.\n", encoding="utf-8")
+    without_notes = convert_file(
+        markdown,
+        tmp_path / "md-out",
+        options=all_outputs(include_footnotes=False),
+    )
+    assert "Примечания" in without_notes.text_path.read_text("utf-8-sig")

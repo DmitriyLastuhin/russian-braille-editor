@@ -54,6 +54,17 @@ def wrap_brf(
                 line += remaining
                 break
 
+            # Первая строка абзаца короче из-за отступа, но следующая
+            # начинается от поля. Если слово целиком помещается туда, его
+            # нельзя разрывать только из-за красной строки: особенно это
+            # важно для чисел, которые по ГОСТ Р 58511-2019 (6.2.2) не
+            # разрываются переносом. Сначала переносим слово на следующую
+            # строку и уже там пробуем перенос по слогам.
+            if not has_content and len(continuation_prefix) < len(prefix):
+                prefix = continuation_prefix
+                line = prefix
+                continue
+
             break_at = None
             if hyphen_positions and room >= 2:
                 limit = word_start + offset + room - 1

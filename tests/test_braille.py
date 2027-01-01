@@ -96,6 +96,21 @@ def test_wrap_uses_hyphenation_points():
     assert all(len(line) <= 8 for line in lines)
 
 
+def test_first_word_fits_full_continuation_width_and_is_not_torn_by_indent():
+    word = "А" * 40
+    lines = wrap_brf(word, width=40, first_prefix=" ")
+    assert lines == [word]
+
+    digit_word = "#" + "A" * 39
+    assert wrap_brf(digit_word, width=40, first_prefix=" ") == [digit_word]
+
+    # Даже если слово длиннее строки, после переноса на строку без отступа
+    # для деления доступны все 40 ячеек, а не 39.
+    marked = wrap_brf("B" * 61, width=40, first_prefix=" ", hyphen_positions={39})
+    assert marked == ["B" * 39 + "-", "B" * 22]
+    assert all(len(line) <= 40 for line in marked)
+
+
 def test_liblouis_finds_russian_hyphenation_points():
     source = ["Рентгеноэлектрокардиографический"]
     translated, messages = translate_lines(source)

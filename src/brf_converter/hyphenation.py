@@ -3,9 +3,15 @@ from __future__ import annotations
 import ctypes
 import os
 import re
+from bisect import bisect_left
 from pathlib import Path
 
 from .paths import liblouis_bin, liblouis_tables
+from .russian_rules import (
+    confirmed_phone_numbers,
+    phone_number_sign_fix,
+    prepare_source_text,
+)
 
 
 _WORD_RE = re.compile(r"[А-Яа-яЁё]+")
@@ -38,6 +44,14 @@ def _library():
         ctypes.c_int,
     ]
     lib.lou_hyphenate.restype = ctypes.c_int
+    lib.lou_dotsToChar.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
+    lib.lou_dotsToChar.restype = ctypes.c_int
     lib.lou_translatePrehyphenated.restype = ctypes.c_int
     return lib
 
@@ -79,10 +93,19 @@ def hyphen_positions(
 
     hyphen_tables = f"{table},{hyphen_table}".encode("utf-8")
     table_list = str(table).encode("utf-8")
+    display = tables / "ru-brf.dis"
+    if not display.is_file():
+        return [set() for _ in source_lines], ["не найдена таблица вывода Брайля"]
+    display_bytes = str(display).encode("utf-8")
     results: list[set[int]] = []
     warnings: list[str] = []
 
     for source, translated in zip(source_lines, translated_lines):
+        # То же преобразование, что и в braille.translate_lines: иначе
+        # направленные кавычки или опознавательные точки скобок сдвинут
+        # соответствие клеток и переносов.
+        source = prepare_source_text(source)
+        confirmed_digits = confirmed_phone_numbers(source)
         n = len(source)
         if n == 0:
             results.append(set())
@@ -127,16 +150,30 @@ def hyphen_positions(
             output_hyphens,
             0,
         )
-        if not ok or outlen.value != len(translated):
+        ascii_buf = (ctypes.c_uint32 * size)()
+        shown = (
+            lib.lou_dotsToChar(display_bytes, outbuf, ascii_buf, outlen.value, 0)
+            if ok
+            else 0
+        )
+        raw = "".join(chr(value) for value in ascii_buf[: outlen.value]) if shown else ""
+        fixed, removed = phone_number_sign_fix(raw, confirmed_digits=confirmed_digits)
+        if not ok or not shown or fixed != translated:
             results.append(set())
             warnings.append(
                 "не удалось сопоставить переносы со строками Брайля; слово разбито без переноса"
             )
             continue
-        marks = {
+        raw_marks = {
             i
             for i, value in enumerate(output_hyphens.raw[: outlen.value])
             if value == ord("1")
+        }
+        dropped = set(removed)
+        marks = {
+            i - bisect_left(removed, i)
+            for i in raw_marks
+            if i not in dropped
         }
         results.append(marks)
 

@@ -4,6 +4,11 @@ import ctypes
 import os
 
 from .paths import liblouis_bin, liblouis_tables
+from .russian_rules import (
+    confirmed_phone_numbers,
+    fix_phone_number_signs,
+    prepare_source_text,
+)
 
 
 class BrailleEngineError(RuntimeError):
@@ -142,7 +147,14 @@ def translate_lines(
     lines: list[str] = []
     for text in texts:
         try:
-            lines.append(_translate_one(lib, text, table_bytes, display_bytes))
+            prepared = prepare_source_text(text)
+            translated = _translate_one(lib, prepared, table_bytes, display_bytes)
+            lines.append(
+                fix_phone_number_signs(
+                    translated,
+                    confirmed_digits=confirmed_phone_numbers(prepared),
+                )
+            )
         except BrailleEngineError:
             raise
         except Exception as exc:

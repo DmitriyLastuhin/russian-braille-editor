@@ -115,7 +115,12 @@ def _extract_fb2_zip(path: Path) -> Extraction:
             return extract_fb2(target)
 
 
-def extract_document(path: Path, *, inline_footnotes: bool = False) -> Extraction:
+def extract_document(
+    path: Path,
+    *,
+    inline_footnotes: bool = False,
+    include_note_references: bool = True,
+) -> Extraction:
     kind = detect_format(path)
     if kind == "text":
         from .text import extract_plain_text
@@ -154,7 +159,11 @@ def extract_document(path: Path, *, inline_footnotes: bool = False) -> Extractio
     if kind == "odt":
         from .odt import extract_odt
 
-        return extract_odt(path, inline_footnotes=inline_footnotes)
+        return extract_odt(
+            path,
+            inline_footnotes=inline_footnotes,
+            include_note_references=include_note_references,
+        )
     if kind == "xlsx":
         from .office import extract_xlsx
 

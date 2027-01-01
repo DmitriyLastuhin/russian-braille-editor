@@ -54,25 +54,19 @@ def _normalize_blocks(blocks: list[Block], warnings: list[str]) -> list[Block]:
 
 def _without_footnotes(blocks: list[Block]) -> list[Block]:
     had_footnotes = any(block.kind == "footnote" for block in blocks)
+    if not had_footnotes:
+        return list(blocks)
     result: list[Block] = []
     for i, block in enumerate(blocks):
         if block.kind == "footnote":
             continue
-        if block.kind == "heading" and block.text.strip().casefold() in {
+        if had_footnotes and block.kind == "heading" and block.text.strip().casefold() in {
             "примечания", "сноски", "комментарии",
         }:
             # Remove generated notes headings only when there are no remaining
             # footnote blocks after them.
             if not any(b.kind == "footnote" for b in blocks[i:]):
                 continue
-        if had_footnotes:
-            new_text = re.sub(r"\[\d{1,4}\]", "", block.text)
-            block = Block(
-                kind=block.kind,
-                text=new_text,
-                level=block.level,
-                emphasis=block.emphasis if new_text == block.text else [],
-            )
         if block.text.strip():
             result.append(block)
     return result
@@ -127,6 +121,7 @@ def prepare_blocks(
         extraction = extract_document(
             src,
             inline_footnotes=opts.inline_footnotes and opts.include_footnotes,
+            include_note_references=opts.include_footnotes,
         )
     except ConversionError:
         raise
