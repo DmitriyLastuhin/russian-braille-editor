@@ -6,6 +6,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location -LiteralPath $root
+. (Join-Path $root 'build-helpers.ps1')
 $py = Join-Path $root '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $py)) {
     throw 'Не найден .venv. Сначала создайте окружение и установите зависимости по README.'
@@ -93,23 +94,16 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if (-not $SkipPush) {
-    $token = (& gh auth token).Trim()
-    if (-not $token) { throw 'Нет токена gh auth token — push невозможен.' }
-    $pair = 'x-access-token:' + $token
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
-    $env:GIT_CONFIG_COUNT = '1'
-    $env:GIT_CONFIG_KEY_0 = 'http.extraHeader'
-    $env:GIT_CONFIG_VALUE_0 = "Authorization: Basic $encoded"
-    try {
-        # Системный Schannel на этой машине не отдаёт учётные данные
-        # (SEC_E_NO_CREDENTIALS); OpenSSL из комплекта Git работает.
-        git -c http.sslBackend=openssl push -u origin beta 2>$null
-        if ($LASTEXITCODE -ne 0) { throw 'git push origin beta завершился с ошибкой.' }
-    } finally {
-        Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue
-        Remove-Item Env:GIT_CONFIG_KEY_0 -ErrorAction SilentlyContinue
-        Remove-Item Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
-    }
+    # Системный Schannel на этой машине не отдаёт учётные данные
+    # (SEC_E_NO_CREDENTIALS); общий помощник использует OpenSSL и повторы.
+    Invoke-GitHubPush -PushArguments @('origin', 'beta') -SetUpstream
 }
 
-Write-Output "Готово. Бета ${next} собрана и отправлена в origin/beta."
+if ($SkipPush) {
+    Write-Output "Готово. Бета ${next} собрана; push пропущен (-SkipPush)."
+} else {
+    Write-Output "Готово. Бета ${next} собрана и отправлена в origin/beta."
+}
+# Явный успешный код: иначе предупреждения git в stderr могут
+# складываться в ложный exit code 1 после успешной выкладки.
+exit 0

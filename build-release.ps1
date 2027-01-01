@@ -1,10 +1,11 @@
-param(
+﻿param(
     [switch]$SkipTests
 )
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location -LiteralPath $root
+. (Join-Path $root 'build-helpers.ps1')
 $py = Join-Path $root '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $py)) {
     throw 'No .venv. Install dependencies first.'
@@ -38,16 +39,12 @@ if (-not (Test-Path -LiteralPath $notes)) {
 }
 
 $ErrorActionPreference = 'Continue'
-$existingTag = (& git rev-parse -q --verify "refs/tags/$tag" 2>$null)
-$tagExists = ($LASTEXITCODE -eq 0 -and $existingTag)
 & gh release view $tag --repo $repo *> $null
 $releaseExists = ($LASTEXITCODE -eq 0)
 $ErrorActionPreference = 'Stop'
 if ($releaseExists) {
-    throw "Release $tag already exists."
-}
-if ($tagExists) {
-    throw "Tag $tag already exists. Remove the unpublished tag before rerunning."
+    Write-Output "Release $tag is already published: https://github.com/$repo/releases/tag/$tag"
+    exit 0
 }
 
 $env:TMP = Join-Path $root '.tmp'
@@ -83,37 +80,29 @@ if ($dirty) {
     & git commit -m "Release $version`: BRF Converter"
     if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
 }
-& git tag -a $tag -m "BRF Converter $version"
-if ($LASTEXITCODE -ne 0) { throw "Cannot create tag $tag." }
 
-$token = (& gh auth token).Trim()
-if (-not $token) { throw 'No gh auth token.' }
-$pair = 'x-access-token:' + $token
-$encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
-$env:GIT_CONFIG_COUNT = '1'
-$env:GIT_CONFIG_KEY_0 = 'http.extraHeader'
-$env:GIT_CONFIG_VALUE_0 = "Authorization: Basic $encoded"
-try {
-    $pushed = $false
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        & git push origin beta
-        if ($LASTEXITCODE -eq 0) { $pushed = $true; break }
-        Start-Sleep -Seconds 3
+$head = (& git rev-parse HEAD).Trim()
+$existingTagCommit = (& git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
+$tagExistsNow = ($LASTEXITCODE -eq 0 -and $existingTagCommit)
+if ($tagExistsNow) {
+    # A previous run may have committed and tagged locally, but failed to
+    # push (for example during a network or TLS failure). Reuse that tag only
+    # when it points to the current release commit.
+    if ($existingTagCommit.Trim() -ne $head) {
+        throw "Cannot create tag $tag; it already exists and does not point to HEAD."
     }
-    if (-not $pushed) { throw 'git push origin beta failed.' }
-    $tagPushed = $false
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        & git push origin $tag
-        if ($LASTEXITCODE -eq 0) { $tagPushed = $true; break }
-        Start-Sleep -Seconds 3
-    }
-    if (-not $tagPushed) { throw "git push origin $tag failed." }
-} finally {
-    Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue
-    Remove-Item Env:GIT_CONFIG_KEY_0 -ErrorAction SilentlyContinue
-    Remove-Item Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
+    Write-Output "Resuming: local tag $tag already points to $head; reusing it."
+} else {
+    & git tag -a $tag -m "BRF Converter $version"
+    if ($LASTEXITCODE -ne 0) { throw "Cannot create tag $tag." }
 }
+
+# The helper uses OpenSSL (Schannel on this machine returns SEC_E_NO_CREDENTIALS),
+# a temporary Authorization header and up to three attempts per ref.
+Invoke-GitHubPush -PushArguments @('origin', 'beta')
+Invoke-GitHubPush -PushArguments @('origin', $tag)
 
 $releaseUrl = & gh release create $tag $zip $checks --repo $repo --verify-tag --title "BRF Converter $version" --notes-file $notes
 if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
 Write-Output "Published: $releaseUrl"
+exit 0
