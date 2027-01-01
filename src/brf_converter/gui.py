@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
             "footnote": "сноска",
             "table_row": "строка таблицы",
         }
+        STALE_CHECK = "Текст изменён после проверки. Нажмите «Проверить ошибки» ещё раз."
 
         def __init__(
             self,
@@ -107,12 +108,15 @@ def main(argv: list[str] | None = None) -> int:
                 self,
                 label=(
                     "Выберите абзац в списке и измените его текст справа. "
-                    "Изменения сохраняются в окне сразу. Тип абзаца — обычный, "
-                    "заголовок или список — не меняется. При изменении абзаца "
-                    "его пометки курсива и жирного сбрасываются. "
-                    "После «Сохранить исправления» они будут использованы при "
-                    "следующем преобразовании; исходный файл не изменяется. "
-                    "Кнопка «Отмена» отбрасывает все правки этого окна."
+                    "Изменения сохраняются в этом окне сразу. Тип абзаца — "
+                    "обычный, заголовок или список — не меняется. При изменении "
+                    "абзаца пометки курсива и жирного сбрасываются.\n"
+                    "«Проверить ошибки» только показывает замечания и подсказки. "
+                    "Она ничего не исправляет и не изменяет текст. После любой "
+                    "правки запустите проверку заново.\n"
+                    "«Применить правки и закрыть» запоминает изменённый текст для "
+                    "следующего преобразования; исходный файл не изменяется. "
+                    "«Отмена» отбрасывает все правки этого окна."
                 ),
             )
             hint.Wrap(940)
@@ -198,7 +202,11 @@ def main(argv: list[str] | None = None) -> int:
 
             self.issues_label = wx.StaticText(
                 self,
-                label="Проверка включает русскую орфографию по словарю, грамматические подсказки и оформление.",
+                label=(
+                    "Проверка ещё не выполнялась. Нажмите «Проверить ошибки»: "
+                    "она покажет замечания по словарю и правилам оформления, "
+                    "но не будет исправлять текст."
+                ),
             )
             root.Add(self.issues_label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
@@ -216,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
 
             button_row = wx.BoxSizer(wx.HORIZONTAL)
             button_row.AddStretchSpacer(1)
-            self.save_btn = wx.Button(self, wx.ID_OK, "&Сохранить исправления")
+            self.save_btn = wx.Button(self, wx.ID_OK, "&Применить правки и закрыть")
             self.save_btn.SetMinSize((220, 36))
             self.cancel_btn = wx.Button(self, wx.ID_CANCEL, "&Отмена")
             self.cancel_btn.SetMinSize((130, 36))
@@ -310,9 +318,7 @@ def main(argv: list[str] | None = None) -> int:
                     self.issues_list.Clear()
                     self._filling_issues = False
                     self._checked_once = False
-                    self.issues_label.SetLabel(
-                        "Текст изменён. Нажмите «Проверить ошибки» ещё раз."
-                    )
+                    self.issues_label.SetLabel(self.STALE_CHECK)
                 self.message_label.SetLabel("")
             event.Skip()
 
@@ -419,9 +425,7 @@ def main(argv: list[str] | None = None) -> int:
             self._filling_issues = True
             self.issues_list.Clear()
             self._filling_issues = False
-            self.issues_label.SetLabel(
-                "Текст изменён. Нажмите «Проверить ошибки» ещё раз."
-            )
+            self.issues_label.SetLabel(self.STALE_CHECK)
             self.message_label.SetLabel(
                 f"Заменено вхождений: {total}; изменено абзацев: {affected}."
             )
@@ -537,14 +541,10 @@ def main(argv: list[str] | None = None) -> int:
                 if revision == self._revision:
                     self.issues_label.SetLabel("Проверка остановлена.")
                 else:
-                    self.issues_label.SetLabel(
-                        "Текст изменён. Нажмите «Проверить ошибки» ещё раз."
-                    )
+                    self.issues_label.SetLabel(self.STALE_CHECK)
                 return
             if revision != self._revision:
-                self.issues_label.SetLabel(
-                    "Текст изменён. Нажмите «Проверить ошибки» ещё раз."
-                )
+                self.issues_label.SetLabel(self.STALE_CHECK)
                 return
             self._issues = sorted(
                 tech + spell,
@@ -565,16 +565,27 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 self._filling_issues = False
             if self._issues:
-                self.issues_label.SetLabel(
-                    f"Найдено замечаний: {len(self._issues)}, "
-                    f"из них по словарю: {len(spell)}. Это подсказки."
+                summary = (
+                    f"Проверка завершена. Найдено замечаний: {len(self._issues)}, "
+                    f"из них по словарю: {len(spell)}. Это подсказки; "
+                    "текст автоматически не изменялся."
                 )
             else:
-                self.issues_label.SetLabel("Замечаний не найдено.")
-            if error:
-                self.issues_label.SetLabel(
-                    self.issues_label.GetLabel() + f" Словарь недоступен: {error}"
+                summary = (
+                    "Проверка завершена: замечаний не найдено. "
+                    "Текст не изменялся."
                 )
+            if error:
+                summary += f" Словарь недоступен: {error}"
+            self.issues_label.SetLabel(summary)
+            wx.MessageBox(
+                summary,
+                "Проверка текста",
+                wx.OK | (wx.ICON_WARNING if error else wx.ICON_INFORMATION),
+                self,
+            )
+            if self._issues:
+                self.issues_list.SetFocus()
 
         def Destroy(self) -> bool:
             self._check_generation += 1
@@ -622,7 +633,8 @@ def main(argv: list[str] | None = None) -> int:
             self.message_label.SetLabel(
                 "Возможные замены: "
                 + "; ".join(suggestions)
-                + ". Первая подставлена в поле «Заменить на»."
+                + ". Первая подставлена в поле «Заменить на». "
+                "Нажмите «Заменить» или «Заменить везде»."
             )
 
         def get_blocks(self) -> list[Block]:
@@ -1046,10 +1058,10 @@ def main(argv: list[str] | None = None) -> int:
                 new_blocks = dialog.get_blocks()
                 if dialog.changed_any:
                     self.edited_documents[path] = (new_blocks, list(warnings))
-                    self.file_list.SetItem(row, 1, "ожидает (текст исправлен)")
+                    self.file_list.SetItem(row, 1, "ожидает (текст изменён)")
                     self._log(
-                        f"Текст файла {path.name} исправлен; "
-                        "при преобразовании будет использована исправленная версия."
+                        f"Правки текста файла {path.name} приняты; "
+                        "при преобразовании будет использована изменённая версия."
                     )
                     try:
                         save_draft(path, new_blocks, warnings)
@@ -1062,7 +1074,7 @@ def main(argv: list[str] | None = None) -> int:
                             f"    предупреждение: не удалось сохранить черновик: {exc}"
                         )
                         wx.MessageBox(
-                            "Исправления приняты в этой сессии, но не удалось "
+                            "Правки приняты в этой сессии, но не удалось "
                             f"сохранить их на диск:\n{exc}",
                             "Черновик не сохранён",
                             wx.OK | wx.ICON_WARNING,
@@ -1070,7 +1082,7 @@ def main(argv: list[str] | None = None) -> int:
                         )
                     self._set_status(
                         f"Выбрано файлов: {len(self.inputs)}. "
-                        "Есть исправленные тексты."
+                        "Есть изменённые тексты."
                     )
                 self._apply_idle_state()
             dialog.Destroy()
@@ -1357,7 +1369,7 @@ def main(argv: list[str] | None = None) -> int:
                     and row < len(self.inputs)
                     and self.inputs[row] in self.edited_documents
                 ):
-                    self.file_list.SetItem(row, 1, "готово (исправленный текст)")
+                    self.file_list.SetItem(row, 1, "готово (изменённый текст)")
                     if not remove_draft(self.inputs[row]):
                         self._log(
                             "    предупреждение: не удалось удалить сохранённый черновик"
