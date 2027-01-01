@@ -7,6 +7,7 @@ import pytest
 from brf_converter.autofix import (
     auto_fix_blocks,
     choose_autocorrection,
+    fix_dictionary_mechanics,
     fix_mechanical,
 )
 from brf_converter.models import Block
@@ -30,6 +31,39 @@ def test_fix_mechanical_keeps_numbers_and_decimal_separators():
         "Числа 2,3 и 4:5 — не ошибка.",
         0,
     )
+
+
+def test_fix_mechanical_cleans_spaces_inside_brackets_and_guillemets():
+    fixed, count = fix_mechanical("Это ( пример ) и « слово».")
+    assert fixed == "Это (пример) и «слово»."
+    assert count == 3
+
+
+def test_fix_mechanical_adds_missing_spaces_around_brackets():
+    fixed, count = fix_mechanical("слово(скобка)продолжение")
+    assert fixed == "слово (скобка) продолжение"
+    assert count == 2
+
+
+def test_fix_mechanical_turns_balanced_straight_quotes_into_guillemets():
+    fixed, count = fix_mechanical('Он сказал "привет" и ушёл.')
+    assert fixed == "Он сказал «привет» и ушёл."
+    assert count == 1
+    assert fix_mechanical('Размер 5" и 6" — дюймы.')[0] == 'Размер 5" и 6" — дюймы.'
+
+
+def test_fix_dictionary_mechanics_collapses_spaced_out_word(checker):
+    fixed, count = fix_dictionary_mechanics("Слово: п р о б е л.", checker)
+    assert fixed == "Слово: пробел."
+    assert count == 1
+    assert fix_dictionary_mechanics("и я с", checker) == ("и я с", 0)
+
+
+def test_fix_dictionary_mechanics_repairs_mixed_alphabet_only_when_dictionary_confirms(checker):
+    assert fix_dictionary_mechanics("рaботы", checker) == ("работы", 1)
+    assert fix_dictionary_mechanics("cлово", checker) == ("слово", 1)
+    # This is not a Russian word in either alphabet: leave it alone.
+    assert fix_dictionary_mechanics("ффaфф", checker)[0] == "ффaфф"
 
 
 def test_choose_autocorrection_prefers_confident_variant_only(checker):

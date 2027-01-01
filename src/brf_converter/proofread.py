@@ -28,6 +28,11 @@ _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+(?=[,.;:!?…])")
 _MISSING_SPACE_RE = re.compile(r"(?<=[А-Яа-яЁёA-Za-z0-9])[,;:!?](?=[А-Яа-яЁёA-Za-z0-9])")
+_SPACE_AFTER_OPEN_RE = re.compile(r"([(\[{«„])[ \t]+")
+_SPACE_BEFORE_CLOSE_RE = re.compile(r"[ \t]+([)\]}»])")
+_MISSING_SPACE_BEFORE_OPEN_RE = re.compile(r"(?<=[А-Яа-яЁё])([(\[{«])")
+_MISSING_SPACE_AFTER_CLOSE_RE = re.compile(r"([)\]}»])(?=[А-Яа-яЁё])")
+_STRAIGHT_QUOTES_RE = re.compile(r'(?<![\w])"([^"\n]+)"(?![\w])')
 
 _BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
 _QUOTE_PAIRS = (("«", "»"), ("„", "“"), ("“", "”"))
@@ -90,6 +95,26 @@ def check_blocks(
                 match.start(),
                 match.end(),
             )
+        for match in _SPACE_AFTER_OPEN_RE.finditer(text):
+            _add(
+                issues, index, "пробел после открывающей скобки или кавычки",
+                match.start(), match.end(),
+            )
+        for match in _SPACE_BEFORE_CLOSE_RE.finditer(text):
+            _add(
+                issues, index, "пробел перед закрывающей скобкой или кавычкой",
+                match.start(), match.end(),
+            )
+        for match in _MISSING_SPACE_BEFORE_OPEN_RE.finditer(text):
+            _add(
+                issues, index, "возможно, пропущен пробел перед скобкой или кавычкой",
+                match.start(), match.end(),
+            )
+        for match in _MISSING_SPACE_AFTER_CLOSE_RE.finditer(text):
+            _add(
+                issues, index, "возможно, пропущен пробел после скобки или кавычки",
+                match.start(), match.end(),
+            )
         for match in _REPEATED_WORD_RE.finditer(text):
             _add(
                 issues,
@@ -138,6 +163,16 @@ def check_blocks(
         for match in re.finditer("•", text):
             if match.start() > 0 and text[: match.start()].strip():
                 _add(issues, index, "маркер списка внутри абзаца", match.start(), match.end())
+
+        if any("А" <= char <= "я" or char in "Ёё" for char in text):
+            for match in _STRAIGHT_QUOTES_RE.finditer(text):
+                _add(
+                    issues,
+                    index,
+                    "прямые двойные кавычки — можно заменить на «ёлочки»",
+                    match.start(),
+                    match.end(),
+                )
 
     if progress is not None and not (cancel_event is not None and cancel_event.is_set()):
         progress(len(blocks), len(blocks))

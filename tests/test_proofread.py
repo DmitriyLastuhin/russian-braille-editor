@@ -63,3 +63,18 @@ def test_issue_points_to_block_and_character_range():
 
 def test_regular_list_bullet_is_not_an_issue():
     assert check_blocks([Block("list_item", "• Первый пункт.")]) == []
+
+
+def test_reports_spaces_inside_brackets_and_missing_space_around_them():
+    messages = messages_for("Это ( пример ) и слово(скобка)продолжение.")
+    assert "пробел после открывающей скобки или кавычки" in messages
+    assert "пробел перед закрывающей скобкой или кавычкой" in messages
+    assert any("пропущен пробел перед скобкой" in message for message in messages)
+    assert any("пропущен пробел после скобки" in message for message in messages)
+
+
+def test_reports_straight_quotes_in_russian_but_not_inch_marks():
+    messages = messages_for('Он сказал "привет".')
+    assert any("прямые двойные кавычки" in message for message in messages)
+    inches = messages_for('Размер 5" и 6" — дюймы.')
+    assert not any("прямые двойные кавычки" in message for message in inches)
