@@ -343,7 +343,7 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
             if source == target:
                 wx.MessageBox(
                     "Исходная и выходная кодировки совпадают. Выберите другую выходную "
-                    "кодировку: например, для Braille Unicode — BRF для Braille eMotion.",
+                    "кодировку: например, для Braille Unicode — BRF (Braille ASCII).",
                     "Одинаковые кодировки",
                     wx.OK | wx.ICON_INFORMATION,
                     self,

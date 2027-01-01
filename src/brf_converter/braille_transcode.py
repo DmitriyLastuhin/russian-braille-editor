@@ -44,7 +44,7 @@ SOURCE_CHOICES: tuple[tuple[str, str], ...] = (
 )
 
 TARGET_CHOICES: tuple[tuple[str, str], ...] = (
-    (ENCODING_BRF, "BRF для Braille eMotion — Braille ASCII, США"),
+    (ENCODING_BRF, "BRF — Braille ASCII (США, 6 точек)"),
     (ENCODING_UNICODE, "Braille Unicode (8 точек)"),
     (ENCODING_GOST, _GOST_LABEL),
     (ENCODING_LOGOS, _LOGOS_LABEL),

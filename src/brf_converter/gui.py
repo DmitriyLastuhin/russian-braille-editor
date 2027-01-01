@@ -1195,8 +1195,8 @@ def main(argv: list[str] | None = None) -> int:
                 label=(
                     "Выберите один или несколько документов. Конвертор извлечёт текст, "
                     "очистит его и создаст выбранный основной файл Брайля: русский BRL "
-                    "для eMotion или стандартный BRF. Очищенный TXT и TXT для встроенного "
-                    "переводчика eMotion можно дополнительно включить флажками. "
+                    "для русского кода или стандартный BRF. Очищенный TXT и TXT для "
+                    "встроенного переводчика можно дополнительно включить флажками. "
                     "Исходные файлы не изменяются."
                 ),
             )
@@ -1303,9 +1303,9 @@ def main(argv: list[str] | None = None) -> int:
                 label="Основной формат Брайля — выберите один",
                 choices=[
                     "Русский BRL — по умолчанию: сразу готовые клетки для русского "
-                    "кода eMotion, переключать дисплей на US не нужно",
-                    "Стандартный BRF — только для кода US или другого устройства: "
-                    "в русском коде eMotion он читается неверно",
+                    "брайлевского кода, переключать дисплей на US не нужно",
+                    "Стандартный BRF — универсальный запасной вариант для кода US "
+                    "и других устройств: в русском коде может читаться неверно",
                 ],
                 majorDimension=1,
                 style=wx.RA_SPECIFY_COLS,
@@ -1864,7 +1864,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{APP_NAME}\n{APP_NAME_EN}\n\n"
                 f"Версия {__version__}\n\n"
                 f"{APP_TAGLINE}.\n{APP_TAGLINE_EN}.\n\n"
-                "Русский литературный Брайль: BRL для русского кода eMotion "
+                "Русский литературный Брайль: BRL для русского кода "
                 "или стандартный BRF; проверка и редактирование текста.",
                 "О программе",
                 wx.OK | wx.ICON_INFORMATION,
@@ -2073,7 +2073,7 @@ def main(argv: list[str] | None = None) -> int:
                 if result.text_path:
                     self._log(f"    TXT: {result.text_path}")
                 if result.emotion_path:
-                    self._log(f"    TXT для eMotion: {result.emotion_path}")
+                    self._log(f"    TXT для встроенного переводчика eMotion: {result.emotion_path}")
             else:
                 self._log(f"[{index}/{total}] ОШИБКА: {result.input_path.name}: {result.message}")
             for warning in result.warnings:

@@ -11,6 +11,8 @@ from brf_converter.branding import (
     APP_TAGLINE,
     APP_TAGLINE_EN,
 )
+from brf_converter.braille_transcode import SOURCE_CHOICES, TARGET_CHOICES
+from brf_converter.cli import build_parser
 from brf_converter.preferences import load_settings, save_settings
 
 
@@ -18,6 +20,15 @@ def test_new_program_names_and_explanations():
     assert APP_NAME == "Русский редактор Брайля"
     assert APP_NAME_EN == "Russian Braille Editor"
     assert APP_PATH_NAME == "Russian Braille Editor" and APP_PATH_NAME.isascii()
+
+
+def test_generic_interface_does_not_tie_program_to_one_display():
+    # Марка дисплея остаётся только у необязательного TXT для его переводчика.
+    assert all("eMotion" not in label for _, label in SOURCE_CHOICES + TARGET_CHOICES)
+    help_text = build_parser().format_help()
+    assert "Преобразование документов в русский BRL" in help_text
+    assert help_text.count("eMotion") == 1
+    assert "--emotion-text" in help_text
     assert APP_TAGLINE == "Конвертер документов и редактор русского Брайля"
     assert APP_TAGLINE_EN == "Document converter and editor for Russian Braille"
 

@@ -68,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="russian-braille-editor",
         description=(
-            "Преобразование документов в русский BRL для Braille eMotion. "
+            "Преобразование документов в русский BRL для русского брайлевского кода. "
             "По умолчанию создаётся только основной формат Брайля."
         ),
     )
@@ -92,8 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[BRAILLE_RUSSIAN_BRL, BRAILLE_BRF],
         default=BRAILLE_RUSSIAN_BRL,
         help=(
-            "основной формат Брайля: russian-brl — русский код eMotion "
-            "(по умолчанию); brf — стандартный BRF для кода US и других устройств"
+            "основной формат Брайля: russian-brl — русский BRL (по умолчанию); "
+            "brf — стандартный BRF для кода US и других устройств"
         ),
     )
     p.add_argument(
@@ -206,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"{prefix} OK: {result.input_path.name} -> {primary}")
             if result.emotion_path:
-                print(f"    для eMotion: {result.emotion_path}")
+                print(f"    TXT для встроенного переводчика eMotion: {result.emotion_path}")
             if result.text_path:
                 print(f"    обычный TXT: {result.text_path}")
             for warning in result.warnings:
