@@ -1433,6 +1433,350 @@ def main(argv: list[str] | None = None) -> int:
                 for block in self.blocks
             ]
 
+    class SimpleBlockEditorDialog(wx.Dialog):
+        """Один текст и только нужные действия. Без списка абзацев и поиска."""
+
+        KIND_LABELS = {
+            "heading": "заголовок", "paragraph": "абзац",
+            "list_item": "пункт списка", "quote": "цитата",
+            "verse": "строка стиха", "footnote": "сноска",
+            "table_row": "строка таблицы",
+        }
+
+        def __init__(self, parent, path, blocks, warnings=None):
+            super().__init__(
+                parent, title=f"Редактирование текста — {path.name}",
+                size=(900, 700), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+            )
+            self.SetMinSize((700, 560))
+            self.path = path
+            self.blocks = [
+                Block(b.kind, b.text, b.level, list(b.emphasis)) for b in blocks
+            ]
+            self._current = 0
+            self._loading = False
+            self._busy = False
+            self._smart_running = False
+            self._cancel = threading.Event()
+            self._generation = 0
+            self._revision = 0
+            self._history: list[list[Block]] = []
+            self._last_changes: list[str] = []
+            self.changed_any = False
+            root = wx.BoxSizer(wx.VERTICAL)
+            hint = wx.StaticText(
+                self,
+                label=(
+                    "Здесь только текст одного абзаца. Стрелки в поле двигают "
+                    "курсор по тексту. Кнопки «Предыдущий абзац» и «Следующий "
+                    "абзац» открывают соседний абзац. Изменения сохраняются в "
+                    "окне сразу; исходный файл не изменяется."
+                ),
+            )
+            hint.Wrap(850)
+            root.Add(hint, 0, wx.ALL, 10)
+            self.position_label = wx.StaticText(self, label="")
+            self.position_label.SetName("Номер текущего абзаца")
+            root.Add(self.position_label, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+            self.text_ctrl = wx.TextCtrl(
+                self,
+                style=wx.TE_MULTILINE | wx.TE_PROCESS_ENTER | wx.TE_RICH2,
+                name="Текст выбранного абзаца",
+            )
+            root.Add(self.text_ctrl, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
+            nav = wx.BoxSizer(wx.HORIZONTAL)
+            self.prev_btn = wx.Button(self, label="&Предыдущий абзац")
+            self.next_btn = wx.Button(self, label="&Следующий абзац")
+            nav.Add(self.prev_btn, 0, wx.RIGHT, 8)
+            nav.Add(self.next_btn, 0)
+            root.Add(nav, 0, wx.ALL, 10)
+            actions = wx.BoxSizer(wx.HORIZONTAL)
+            self.autofix_btn = wx.Button(self, label="&Исправить автоматически")
+            self.smart_btn = wx.Button(self, label="&Умное исправление…")
+            self.changes_btn = wx.Button(self, label="Показать &изменения…")
+            self.undo_btn = wx.Button(self, label="&Вернуть до исправлений")
+            for button in (self.autofix_btn, self.smart_btn, self.changes_btn, self.undo_btn):
+                actions.Add(button, 0, wx.RIGHT, 8)
+            root.Add(actions, 0, wx.LEFT | wx.RIGHT, 10)
+            root.Add(wx.StaticText(self, label="Результат действия:"), 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+            self.result_ctrl = wx.TextCtrl(
+                self, value="", style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_DONTWRAP | wx.BORDER_SUNKEN,
+                name="Результат действия",
+            )
+            self.result_ctrl.SetMinSize((-1, 95))
+            root.Add(self.result_ctrl, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+            bottom = wx.BoxSizer(wx.HORIZONTAL)
+            bottom.AddStretchSpacer(1)
+            self.save_btn = wx.Button(self, wx.ID_OK, "&Применить правки и закрыть")
+            self.cancel_btn = wx.Button(self, wx.ID_CANCEL, "&Отмена")
+            bottom.Add(self.save_btn, 0, wx.RIGHT, 8)
+            bottom.Add(self.cancel_btn, 0)
+            root.Add(bottom, 0, wx.EXPAND | wx.ALL, 10)
+            self.SetSizer(root)
+            self.text_ctrl.Bind(wx.EVT_TEXT, self._on_text_changed)
+            self.prev_btn.Bind(wx.EVT_BUTTON, lambda e: self._move(-1))
+            self.next_btn.Bind(wx.EVT_BUTTON, lambda e: self._move(1))
+            self.autofix_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_autofix())
+            self.smart_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_smart())
+            self.changes_btn.Bind(wx.EVT_BUTTON, lambda e: self._show_changes())
+            self.undo_btn.Bind(wx.EVT_BUTTON, lambda e: self._undo())
+            self._show_block(0)
+            self.text_ctrl.SetFocus()
+
+        def _show_block(self, index: int) -> None:
+            if not 0 <= index < len(self.blocks):
+                return
+            self._current = index
+            self._loading = True
+            try:
+                self.text_ctrl.ChangeValue(self.blocks[index].text)
+            finally:
+                self._loading = False
+            self.text_ctrl.SetInsertionPoint(0)
+            kind = self.KIND_LABELS.get(self.blocks[index].kind, self.blocks[index].kind)
+            self.position_label.SetLabel(
+                f"Абзац {index + 1} из {len(self.blocks)} — {kind}."
+            )
+            self.prev_btn.Enable(index > 0)
+            self.next_btn.Enable(index + 1 < len(self.blocks))
+
+        def get_blocks(self) -> list[Block]:
+            return [
+                Block(b.kind, b.text, b.level, list(b.emphasis)) for b in self.blocks
+            ]
+
+        def _move(self, delta: int) -> None:
+            self._show_block(self._current + delta)
+            self.text_ctrl.SetFocus()
+
+        def _on_text_changed(self, event) -> None:
+            if self._loading:
+                return
+            text = self.text_ctrl.GetValue()
+            if self._current < len(self.blocks) and text != self.blocks[self._current].text:
+                block = self.blocks[self._current]
+                self.blocks[self._current] = Block(block.kind, text, block.level, [])
+                self.changed_any = True
+                self._revision += 1
+                self._history.clear()
+                self._last_changes = []
+                self._cancel.set()
+            event.Skip()
+
+        def _refresh_current(self) -> None:
+            new = self.blocks[self._current].text
+            if self.text_ctrl.GetValue() == new:
+                return
+            start, end = self.text_ctrl.GetSelection()
+            insertion = self.text_ctrl.GetInsertionPoint()
+            self._loading = True
+            try:
+                self.text_ctrl.ChangeValue(new)
+            finally:
+                self._loading = False
+            n = len(new)
+            self.text_ctrl.SetInsertionPoint(min(insertion, n))
+            if start != end:
+                start, end = min(start, n), min(end, n)
+                if start > end:
+                    start, end = end, start
+                self.text_ctrl.SetSelection(start, end)
+
+        def _announce(self, text: str) -> None:
+            self.result_ctrl.ChangeValue(text)
+            self.result_ctrl.SetInsertionPoint(0)
+            self.result_ctrl.SetFocus()
+
+        def _show_changes(self) -> None:
+            if not self._last_changes:
+                self._announce("Автоматических изменений в этом сеансе пока не было.")
+            else:
+                self._announce("Что изменила автопроверка:\n" + "\n".join(self._last_changes))
+
+        def _undo(self) -> None:
+            if self._busy or not self._history:
+                self._announce("Возвращать нечего: текст ещё не исправлялся автоматически.")
+                return
+            snapshot = self._history.pop()
+            self.blocks = snapshot
+            self._revision += 1
+            self.changed_any = True
+            self._last_changes = []
+            self._refresh_current()
+            self._announce("Исправления отменены. Текст возвращён к исходному в этом сеансе.")
+
+        def _run_autofix(self) -> None:
+            if self._busy:
+                return
+            self._busy = True
+            self._smart_running = False
+            self._cancel = threading.Event()
+            self._generation += 1
+            generation, revision = self._generation, self._revision
+            blocks = list(self.blocks)
+            self.result_ctrl.ChangeValue("Идёт автоматическое исправление…")
+            threading.Thread(
+                target=self._autofix_worker,
+                args=(generation, revision, blocks, self._cancel), daemon=True,
+            ).start()
+
+        def _autofix_worker(self, generation, revision, blocks, cancel) -> None:
+            report = None
+            error = None
+            fixed = None
+            try:
+                fixed, report = auto_fix_blocks(blocks, get_russian_spellchecker(), cancel_event=cancel)
+            except Exception as exc:
+                error = str(exc)
+            wx.CallAfter(self._finish_autofix, generation, revision, blocks, fixed, report, error, cancel.is_set())
+
+        def _finish_autofix(self, generation, revision, previous, fixed, report, error, cancelled) -> None:
+            if generation != self._generation:
+                return
+            self._busy = False
+            if error:
+                self._announce("Автоматическое исправление не выполнено: " + error)
+                return
+            if cancelled or fixed is None or revision != self._revision:
+                self._announce("Автоматическое исправление остановлено или текст был изменён. Изменения не применены.")
+                return
+            if report.total_fixes:
+                self._history.append(previous)
+                changed = [i for i, (a, b) in enumerate(zip(previous, fixed)) if a.text != b.text]
+                self.blocks = fixed
+                self._revision += 1
+                self.changed_any = True
+                self._last_changes = describe_autofix_changes(previous, fixed)
+                if self._current not in changed:
+                    self._current = changed[0]
+                    self._show_block(self._current)
+                else:
+                    self._refresh_current()
+                text = (
+                    f"Автоматически исправлено: {report.total_fixes}, изменено абзацев: {len(changed)}. "
+                    f"Осталось замечаний: {report.remaining_total}, из них по словарю: {report.remaining_spelling}. "
+                    "Кнопка «Показать изменения…» перечислит исправленные фрагменты."
+                )
+                if report.spelling_autofix_skipped:
+                    text += (
+                        f" Словарные замены не применялись: незнакомых слов "
+                        f"{report.spelling_unknown_words}, больше безопасного порога."
+                    )
+                self._announce(text)
+            else:
+                self._announce("Автоматически исправлять нечего. Текст не изменён.")
+
+        def _download_smart_model(self) -> bool:
+            answer = wx.MessageBox(
+                "Для умного исправления нужна локальная модель YandexGPT-5 Lite 8B "
+                "размером около 4,6 ГБ. Скачать её один раз с официального хранилища? "
+                "После загрузки интернет не нужен, текст книги наружу не передаётся.\n\n"
+                f"Лицензия: {SMART_MODEL_LICENSE_URL}",
+                "Умный помощник", wx.YES_NO | wx.ICON_INFORMATION, self,
+            )
+            if answer != wx.YES:
+                return False
+            progress = wx.ProgressDialog(
+                "Загрузка умной модели", "Подготовка…", 1000, self,
+                wx.PD_APP_MODAL | wx.PD_CAN_ABORT | wx.PD_ELAPSED_TIME | wx.PD_REMAINING_TIME,
+            )
+            cancel = threading.Event()
+            def report(done: int, total: int) -> None:
+                keep, _ = progress.Update(
+                    min(1000, int(done * 1000 / max(1, total))),
+                    f"Скачано {done / 1024**3:.2f} из {total / 1024**3:.2f} ГБ. Можно остановить и продолжить позже.",
+                )
+                if not keep:
+                    cancel.set()
+            try:
+                download_model(progress=report, cancel_event=cancel)
+            except (SmartDownloadCancelled, SmartAssistError) as exc:
+                progress.Destroy()
+                self._announce(str(exc))
+                return False
+            progress.Destroy()
+            return True
+
+        def _run_smart(self) -> None:
+            if self._busy:
+                if self._smart_running:
+                    self._cancel.set()
+                    self.result_ctrl.ChangeValue("Останавливаю умное исправление после текущего абзаца…")
+                return
+            if not model_is_installed():
+                if not self._download_smart_model():
+                    return
+            if self._busy:
+                return
+            self._busy = True
+            self._smart_running = True
+            self._cancel = threading.Event()
+            self._generation += 1
+            generation, revision = self._generation, self._revision
+            blocks = list(self.blocks)
+            self.smart_btn.SetLabel("&Остановить умное исправление")
+            self.result_ctrl.ChangeValue("Умное исправление: подготовка модели…")
+            threading.Thread(
+                target=self._smart_worker,
+                args=(generation, revision, blocks, self._cancel), daemon=True,
+            ).start()
+
+        def _smart_worker(self, generation, revision, blocks, cancel) -> None:
+            result = None
+            error = None
+            try:
+                with LocalSmartEngine() as engine:
+                    result = improve_blocks(
+                        blocks, spellchecker=get_russian_spellchecker(), engine=engine,
+                        cancel_event=cancel,
+                        progress=lambda done, total: wx.CallAfter(
+                            self._smart_progress, generation, done, total
+                        ),
+                    )
+            except Exception as exc:
+                error = str(exc)
+            wx.CallAfter(self._finish_smart, generation, revision, blocks, result, error, cancel.is_set())
+
+        def _smart_progress(self, generation, done, total) -> None:
+            if generation == self._generation and self._smart_running:
+                self.result_ctrl.ChangeValue(f"Умное исправление: проверено абзацев {done} из {total}…")
+
+        def _finish_smart(self, generation, revision, previous, result, error, cancelled) -> None:
+            if generation != self._generation:
+                return
+            self._busy = False
+            self._smart_running = False
+            self.smart_btn.SetLabel("&Умное исправление…")
+            if error:
+                self._announce("Умное исправление не выполнено: " + error)
+                return
+            if cancelled or result is None or revision != self._revision:
+                self._announce("Умное исправление остановлено. Текст не изменён.")
+                return
+            changed = [i for i, (a, b) in enumerate(zip(previous, result.blocks)) if a.text != b.text]
+            if changed:
+                self._history.append(previous)
+                self.blocks = result.blocks
+                self._revision += 1
+                self.changed_any = True
+                self._last_changes = describe_autofix_changes(previous, result.blocks)
+                if self._current not in changed:
+                    self._current = changed[0]
+                    self._show_block(self._current)
+                else:
+                    self._refresh_current()
+            summary = (
+                f"Умное исправление завершено. Принято исправлений слов: {len(result.corrections)} "
+                f"в {len(changed)} абзацах. Требуют ручной проверки абзацев: {len(result.uncertain)}."
+            )
+            if result.uncertain:
+                summary += " Номера: " + ", ".join(str(i + 1) for i in result.uncertain[:20])
+                if len(result.uncertain) > 20:
+                    summary += "…"
+            if changed:
+                summary += " Подробности — кнопка «Показать изменения…»."
+            self._announce(summary)
+
     class ConverterFrame(wx.Frame):
         def __init__(self) -> None:
             super().__init__(
@@ -1914,7 +2258,7 @@ def main(argv: list[str] | None = None) -> int:
                     self,
                 )
                 return
-            dialog = BlockEditorDialog(
+            dialog = SimpleBlockEditorDialog(
                 self,
                 path,
                 blocks,
