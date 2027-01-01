@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from .braille_transcode import (
+    ENCODING_BRF,
+    ENCODING_UNICODE,
     SOURCE_CHOICES,
     TARGET_CHOICES,
     BrailleTranscodeResult,
@@ -52,6 +54,7 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
             self.Bind(wx.EVT_BUTTON, lambda e: self._choose_output(), id=self.choose_output_btn.GetId())
             self.Bind(wx.EVT_BUTTON, lambda e: self._convert(), id=self.convert_btn.GetId())
             self.Bind(wx.EVT_BUTTON, lambda e: self.Close(), id=self.close_btn.GetId())
+            self.Bind(wx.EVT_RADIOBOX, self._on_source_changed, id=self.source_radio.GetId())
             self.Bind(wx.EVT_CLOSE, self._on_close)
             self.Centre()
             self.add_files_btn.SetFocus()
@@ -123,7 +126,8 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
             root.Add(self.status_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
             out_sizer = wx.BoxSizer(wx.HORIZONTAL)
-            out_label = wx.StaticText(self, label="&Папка результата:")
+            # Мнемоника должна быть уникальной: &папку, &результата, &кодировать…
+            out_label = wx.StaticText(self, label="Папка &результата:")
             self.output_ctrl = wx.TextCtrl(
                 self, value=str(self._out_dir), name="Папка результата"
             )
@@ -135,7 +139,7 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
             root.Add(out_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
             action_sizer = wx.BoxSizer(wx.HORIZONTAL)
-            self.convert_btn = wx.Button(self, label="П&ерекодировать")
+            self.convert_btn = wx.Button(self, label="Пере&кодировать")
             self.convert_btn.SetMinSize((180, 38))
             self.close_btn = wx.Button(self, label="Закрыть", id=wx.ID_CANCEL)
             self.close_btn.SetMinSize((130, 38))
@@ -144,6 +148,7 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
             root.Add(action_sizer, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
             self.gauge = wx.Gauge(self, range=100, style=wx.GA_HORIZONTAL)
+            self.gauge.SetName("Ход перекодировки")
             self.gauge.SetValue(0)
             root.Add(self.gauge, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
@@ -180,6 +185,22 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
         def _selected_target(self) -> str:
             return TARGET_CHOICES[self.target_radio.GetSelection()][0]
 
+        def _on_source_changed(self, event) -> None:
+            # Если исходная кодировка совпала с выходной, выбираем обычную
+            # противоположную: BRF → Unicode, всё остальное → BRF.
+            if self._selected_source() == self._selected_target():
+                preferred = (
+                    ENCODING_UNICODE
+                    if self._selected_source() == ENCODING_BRF
+                    else ENCODING_BRF
+                )
+                for index, (value, _) in enumerate(TARGET_CHOICES):
+                    if value == preferred:
+                        self.target_radio.SetSelection(index)
+                        break
+            if event is not None:
+                event.Skip()
+
         def _update_state(self) -> None:
             self.convert_btn.Enable(bool(self.files) and not self.busy)
             self.clear_btn.Enable(bool(self.files) and not self.busy)
@@ -199,6 +220,7 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
                 widget.Enable(not busy)
             self._update_state()
             self.close_btn.SetLabel("Остановить" if busy else "Закрыть")
+            self.close_btn.Enable(True)
 
         def _refresh_list(self) -> None:
             self.file_list.Clear()
@@ -237,6 +259,7 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
                 added += 1
             if added:
                 self._refresh_list()
+                self.file_list.SetFocus()
             message = f"Добавлено файлов: {added}."
             if skipped:
                 message += f" Пропущено: {skipped}."
@@ -292,7 +315,11 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
 
         def _on_close(self, event) -> None:
             if self.busy:
+                if self._stop:
+                    return
                 self._stop = True
+                self.close_btn.SetLabel("Останавливаю…")
+                self.close_btn.Disable()
                 self._set_status("Запрошена остановка после текущего файла…")
                 self._log("Запрошена остановка после текущего файла.")
                 return
@@ -322,8 +349,18 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
                 )
                 self.target_radio.SetFocus()
                 return
+            output_text = self.output_ctrl.GetValue().strip()
+            if not output_text:
+                wx.MessageBox(
+                    "Укажите папку результата: поле «Папка результата» пустое.",
+                    "Папка результата",
+                    wx.OK | wx.ICON_INFORMATION,
+                    self,
+                )
+                self.output_ctrl.SetFocus()
+                return
             try:
-                self._out_dir = Path(self.output_ctrl.GetValue().strip()).expanduser().resolve()
+                self._out_dir = Path(output_text).expanduser().resolve()
                 self._out_dir.mkdir(parents=True, exist_ok=True)
             except Exception as exc:
                 wx.MessageBox(
@@ -345,12 +382,11 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
             )
             succeeded = 0
             failed = 0
-            cancelled = False
+            processed = 0
             self._stop = False
             self._set_busy(True)
             for index, path in enumerate(self.files, 1):
                 if self._stop:
-                    cancelled = True
                     break
                 self._set_status(f"Обработка: {index} из {total}.")
                 try:
@@ -364,6 +400,12 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
                     result = BrailleTranscodeResult(
                         input_path=path, ok=False, message=str(exc)
                     )
+                except Exception as exc:
+                    result = BrailleTranscodeResult(
+                        input_path=path,
+                        ok=False,
+                        message=f"непредвиденная ошибка: {exc}",
+                    )
                 if result.ok:
                     succeeded += 1
                     self._log(f"[{index}/{total}] {path.name}: {result.message}")
@@ -372,12 +414,12 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
                 else:
                     failed += 1
                     self._log(f"[{index}/{total}] ОШИБКА: {path.name}: {result.message}")
+                processed += 1
                 self.gauge.SetValue(index)
                 wx.YieldIfNeeded()
 
             self._set_busy(False)
-            if self._stop:
-                cancelled = True
+            cancelled = processed < total
             if cancelled:
                 summary = (
                     f"Остановлено. Успешно: {succeeded}; ошибок: {failed}; "
