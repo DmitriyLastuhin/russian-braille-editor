@@ -1844,8 +1844,7 @@ def main(argv: list[str] | None = None) -> int:
             self.add_files_btn = wx.Button(panel, label="&Добавить файлы…")
             self.add_folder_btn = wx.Button(panel, label="Добавить &папку…")
             self.clear_btn = wx.Button(panel, label="О&чистить список")
-            self.edit_btn = wx.Button(panel, label="&Редактировать текст…")
-            for button in (self.add_files_btn, self.add_folder_btn, self.clear_btn, self.edit_btn):
+            for button in (self.add_files_btn, self.add_folder_btn, self.clear_btn):
                 button.SetMinSize((150, 34))
                 file_btn_sizer.Add(button, 0, wx.RIGHT, 8)
             root.Add(file_btn_sizer, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
@@ -1988,13 +1987,18 @@ def main(argv: list[str] | None = None) -> int:
             root.Add(params_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
             action_sizer = wx.BoxSizer(wx.HORIZONTAL)
-            self.convert_btn = wx.Button(panel, label="Преобразо&вать")
-            self.convert_btn.SetMinSize((170, 38))
+            self.convert_btn = wx.Button(panel, label="&Создать Брайль")
+            self.convert_btn.SetMinSize((200, 38))
+            self.smart_convert_btn = wx.Button(
+                panel, label="&Исправить всю книгу и создать Брайль"
+            )
+            self.smart_convert_btn.SetMinSize((350, 38))
             self.cancel_btn = wx.Button(panel, label="О&становить")
             self.cancel_btn.SetMinSize((130, 38))
             self.open_folder_btn = wx.Button(panel, label="&Открыть папку с результатами")
             self.open_folder_btn.SetMinSize((240, 38))
             action_sizer.Add(self.convert_btn, 0, wx.RIGHT, 8)
+            action_sizer.Add(self.smart_convert_btn, 0, wx.RIGHT, 8)
             action_sizer.Add(self.cancel_btn, 0, wx.RIGHT, 8)
             action_sizer.Add(self.open_folder_btn, 0)
             root.Add(action_sizer, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
@@ -2144,13 +2148,10 @@ def main(argv: list[str] | None = None) -> int:
             self.add_files_btn.Bind(wx.EVT_BUTTON, lambda e: self._choose_files())
             self.add_folder_btn.Bind(wx.EVT_BUTTON, lambda e: self._choose_folder())
             self.clear_btn.Bind(wx.EVT_BUTTON, lambda e: self._clear_files())
-            self.edit_btn.Bind(wx.EVT_BUTTON, lambda e: self._edit_selected_text())
             self.output_ctrl.Bind(wx.EVT_TEXT, self._on_output_changed)
-            self.file_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: self._on_file_selected())
-            self.file_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, lambda e: self._on_file_selected())
-            self.file_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda e: self._edit_selected_text())
             self.choose_output_btn.Bind(wx.EVT_BUTTON, lambda e: self._choose_output())
             self.convert_btn.Bind(wx.EVT_BUTTON, lambda e: self._convert())
+            self.smart_convert_btn.Bind(wx.EVT_BUTTON, lambda e: self._smart_convert())
             self.cancel_btn.Bind(wx.EVT_BUTTON, lambda e: self._cancel())
             self.open_folder_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_folder())
             self.separators_check.Bind(wx.EVT_CHECKBOX, self._on_separator_toggle)
@@ -2169,6 +2170,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def _apply_idle_state(self) -> None:
             self.convert_btn.Enable(bool(self.inputs) and not self.busy)
+            self.smart_convert_btn.Enable(bool(self.inputs) and not self.busy)
             self.cancel_btn.Enable(self.busy)
             out_text = self.output_ctrl.GetValue().strip()
             open_folder_ready = False
@@ -2178,10 +2180,6 @@ def main(argv: list[str] | None = None) -> int:
                 except (OSError, ValueError):
                     open_folder_ready = False
             self.open_folder_btn.Enable(open_folder_ready and not self.busy)
-            selected = self.file_list.GetFirstSelected()
-            self.edit_btn.Enable(
-                not self.busy and selected >= 0 and selected < len(self.inputs)
-            )
             for widget in (
                 self.add_files_btn, self.add_folder_btn, self.clear_btn,
                 self.choose_output_btn, self.output_ctrl, self.width_spin,
@@ -2206,12 +2204,6 @@ def main(argv: list[str] | None = None) -> int:
                     item = menu_bar.FindItemById(menu_id)
                     if item is not None:
                         item.Enable(not self.busy)
-
-        def _on_file_selected(self) -> None:
-            self.edit_btn.Enable(
-                not self.busy
-                and 0 <= self.file_list.GetFirstSelected() < len(self.inputs)
-            )
 
         def _edit_selected_text(self) -> None:
             if self.busy:
@@ -2515,7 +2507,57 @@ def main(argv: list[str] | None = None) -> int:
                 overwrite=self.overwrite_check.GetValue(),
             )
 
-        def _convert(self) -> None:
+        def _ensure_smart_model_for_batch(self) -> bool:
+            if model_is_installed():
+                return True
+            answer = wx.MessageBox(
+                "Для полного исправления всей книги нужна локальная модель "
+                "YandexGPT-5 Lite 8B. Она занимает около 4,6 ГБ и скачивается "
+                "один раз с официального хранилища. После загрузки интернет не "
+                "нужен, текст книги наружу не передаётся.\n\n"
+                "Скачать модель сейчас? Без неё полное исправление не начнётся.\n\n"
+                f"Лицензия: {SMART_MODEL_LICENSE_URL}",
+                "Исправить всю книгу и создать Брайль",
+                wx.YES_NO | wx.ICON_INFORMATION,
+                self,
+            )
+            if answer != wx.YES:
+                self._log("Полное исправление не запущено: модель не загружена.")
+                return False
+            progress = wx.ProgressDialog(
+                "Загрузка умной модели", "Подготовка…", 1000, self,
+                wx.PD_APP_MODAL | wx.PD_CAN_ABORT | wx.PD_ELAPSED_TIME | wx.PD_REMAINING_TIME,
+            )
+            cancel = threading.Event()
+
+            def report(done: int, total: int) -> None:
+                keep, _ = progress.Update(
+                    min(1000, int(done * 1000 / max(1, total))),
+                    f"Скачано {done / 1024**3:.2f} из {total / 1024**3:.2f} ГБ. "
+                    "Можно остановить и продолжить позже.",
+                )
+                if not keep:
+                    cancel.set()
+
+            try:
+                download_model(progress=report, cancel_event=cancel)
+            except (SmartDownloadCancelled, SmartAssistError) as exc:
+                progress.Destroy()
+                self._log("Модель не загружена: " + str(exc))
+                wx.MessageBox(str(exc), "Умная модель", wx.OK | wx.ICON_ERROR, self)
+                return False
+            progress.Destroy()
+            self._log("Умная модель скачана и проверена.")
+            return True
+
+        def _smart_convert(self) -> None:
+            if self.busy:
+                return
+            if self.inputs and not self._ensure_smart_model_for_batch():
+                return
+            self._convert(smart=True)
+
+        def _convert(self, smart: bool = False) -> None:
             if self.busy:
                 return
             if not self.inputs:
@@ -2569,8 +2611,9 @@ def main(argv: list[str] | None = None) -> int:
             self.gauge.SetValue(0)
             self._set_status(f"Обработка: 0 из {len(self.inputs)}.")
             self._log(
-                f"Начало преобразования. Файлов: {len(self.inputs)}; "
-                f"папка результата: {self._out_dir}"
+                ("Начало исправления всей книги и создания Брайля. "
+                 if smart else "Начало создания Брайля. ")
+                + f"Файлов: {len(self.inputs)}; папка результата: {self._out_dir}"
             )
             self._apply_idle_state()
             inputs = list(self.inputs)
@@ -2585,11 +2628,17 @@ def main(argv: list[str] | None = None) -> int:
                     prepared,
                     relative_dirs,
                     True,
+                    smart,
                 ),
                 daemon=True,
             ).start()
 
-        def _preprocess_autofix(self, inputs, options, prepared):
+        def _preprocess_autofix(self, inputs, options, prepared, *, smart=False, engine=None):
+            if smart:
+                with LocalSmartEngine() as local_engine:
+                    return self._preprocess_autofix(
+                        inputs, options, prepared, engine=local_engine
+                    )
             try:
                 checker = get_russian_spellchecker()
             except SpellcheckError as exc:
@@ -2624,7 +2673,6 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if report.cancelled:
                     break
-                prepared[path] = (fixed, warnings)
                 text = (
                     f"Автопроверка {path.name}: исправлено "
                     f"{report.total_fixes} (механических: "
@@ -2644,6 +2692,42 @@ def main(argv: list[str] | None = None) -> int:
                         " Подбор словарных замен остановлен по лимиту времени."
                     )
                 wx.CallAfter(self._log, text)
+                if engine is not None:
+                    wx.CallAfter(
+                        self._set_status,
+                        f"Умное исправление книги {index} из {len(inputs)}: {path.name}…",
+                    )
+                    smart_result = improve_blocks(
+                        fixed,
+                        spellchecker=checker,
+                        engine=engine,
+                        only_unknown=True,
+                        full_text=True,
+                        workers=1,
+                        cancel_event=self.cancel_event,
+                        progress=lambda done, total, name=path.name: wx.CallAfter(
+                            self._set_status,
+                            f"Умное исправление {name}: проверено абзацев {done} из {total}.",
+                        ),
+                    )
+                    if self.cancel_event.is_set():
+                        break
+                    changed = sum(
+                        1 for before, after in zip(fixed, smart_result.blocks)
+                        if before.text != after.text
+                    )
+                    fixed = smart_result.blocks
+                    wx.CallAfter(
+                        self._log,
+                        f"Умное исправление {path.name}: исправлено абзацев {changed}; "
+                        f"не удалось автоматически исправить: {len(smart_result.uncertain)}."
+                        + (
+                            " Номера проблемных абзацев: "
+                            + ", ".join(str(i + 1) for i in smart_result.uncertain[:20])
+                            if smart_result.uncertain else ""
+                        ),
+                    )
+                prepared[path] = (fixed, warnings)
             return prepared
 
         def _worker(
@@ -2654,21 +2738,25 @@ def main(argv: list[str] | None = None) -> int:
             prepared=None,
             relative_dirs=None,
             auto_fix_before_convert=False,
+            smart=False,
         ) -> None:
             try:
                 if auto_fix_before_convert:
                     prepared = self._preprocess_autofix(
-                        inputs, options, dict(prepared or {})
+                        inputs, options, dict(prepared or {}), smart=smart
                     )
-                results = convert_many(
-                    inputs,
-                    out_dir,
-                    options=options,
-                    cancel_event=self.cancel_event,
-                    progress=lambda i, n, r: wx.CallAfter(self._on_result, i, n, r),
-                    prepared_blocks=prepared,
-                    relative_dirs=relative_dirs,
-                )
+                if self.cancel_event.is_set():
+                    results = []
+                else:
+                    results = convert_many(
+                        inputs,
+                        out_dir,
+                        options=options,
+                        cancel_event=self.cancel_event,
+                        progress=lambda i, n, r: wx.CallAfter(self._on_result, i, n, r),
+                        prepared_blocks=prepared,
+                        relative_dirs=relative_dirs,
+                    )
                 wx.CallAfter(self._finish, results)
             except Exception as exc:  # unexpected bug; still report instead of freezing
                 wx.CallAfter(self._fatal, str(exc))
@@ -2736,12 +2824,15 @@ def main(argv: list[str] | None = None) -> int:
                 self.Destroy()
                 return
             if processed or cancelled:
-                wx.MessageBox(
-                    summary + "\n\nПодробности — в журнале сообщений.",
-                    "Преобразование завершено" if not cancelled else "Обработка остановлена",
-                    wx.OK | (wx.ICON_INFORMATION if failed == 0 else wx.ICON_WARNING),
-                    self,
-                )
+                # Не показываем итог только в MessageBox с кнопкой ОК:
+                # экранный диктор может не прочитать его. Выводим итог в
+                # журнал, переводим туда фокус и выделяем итоговую строку.
+                if cancelled:
+                    self._log(summary)
+                content = self.log_ctrl.GetValue()
+                pos = content.rfind(summary)
+                self.log_ctrl.SetFocus()
+                self.log_ctrl.SetSelection(pos if pos >= 0 else len(content), len(content))
 
         def _fatal(self, message: str) -> None:
             self.busy = False
@@ -2759,8 +2850,8 @@ def main(argv: list[str] | None = None) -> int:
                 return
             self.cancel_event.set()
             self.cancel_btn.Enable(False)
-            self._set_status("Запрошена остановка после текущего файла…")
-            self._log("Запрошена остановка после текущего файла.")
+            self._set_status("Останавливаю после текущего шага…")
+            self._log("Запрошена остановка после текущего шага.")
 
         def _on_close(self, event) -> None:
             if self.busy:
