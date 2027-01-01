@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import threading
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from . import __version__
@@ -79,6 +80,38 @@ def _folder_has_files(path: Path) -> bool:
     return path.is_dir() and any(path.iterdir())
 
 
+def describe_autofix_changes(
+    before: list[Block], after: list[Block], *, limit: int = 200
+) -> list[str]:
+    """Коротко описать все изменения текста, включая механические.
+
+    Раньше кнопка «Показать автозамены» знала только словарные замены и
+    оставалась недоступной, даже если автопроверка исправила пробелы,
+    кавычки и повторы. Возвращаем фрагменты «было → стало» для абзацев,
+    текст которых действительно изменился.
+    """
+
+    lines: list[str] = []
+    for index, (old_block, new_block) in enumerate(zip(before, after)):
+        if old_block.text == new_block.text:
+            continue
+        matcher = SequenceMatcher(
+            None, old_block.text, new_block.text, autojunk=False
+        )
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                continue
+            old = old_block.text[i1:i2]
+            new = new_block.text[j1:j2]
+            old_shown = f"«{old}»" if old else "(пусто)"
+            new_shown = f"«{new}»" if new else "(пусто)"
+            lines.append(f"Абзац {index + 1}: {old_shown} → {new_shown}")
+            if len(lines) >= limit:
+                lines.append("…Остальные изменения не показаны.")
+                return lines
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         import wx
@@ -108,7 +141,6 @@ def main(argv: list[str] | None = None) -> int:
             path: Path,
             blocks: list[Block],
             warnings: list[str] | None = None,
-            autorun: bool = True,
         ) -> None:
             super().__init__(
                 parent,
@@ -140,9 +172,8 @@ def main(argv: list[str] | None = None) -> int:
             self._autofix_running = False
             self._check_cancel = threading.Event()
             self._check_generation = 0
-            self._autorun = bool(autorun)
             self._autofix_history: list[list[Block]] = []
-            self._last_replacements: list[tuple[str, str]] = []
+            self._last_changes: list[str] = []
             self._excluded_words = load_autofix_excluded_words()
 
             root = wx.BoxSizer(wx.VERTICAL)
@@ -155,15 +186,19 @@ def main(argv: list[str] | None = None) -> int:
                     "абзаца вручную пометки курсива и жирного сбрасываются; "
                     "автопроверка переносит их на исправленный текст.\n"
                     "«Проверить ошибки» только показывает замечания и подсказки. "
-                    "Она ничего не исправляет и не изменяет текст. После любой "
-                    "правки запустите проверку заново.\n"
+                    "Она ничего не исправляет и не изменяет текст. В списке "
+                    "замечаний стрелки листают пункты, а Enter переводит "
+                    "в текст к выбранному месту. После любой правки запустите "
+                    "проверку заново.\n"
                     "«Исправить автоматически» исправит однозначные механические "
                     "ошибки и уверенно распознанные опечатки; спорные слова "
-                    "останутся в списке замечаний. При открытии редактора "
-                    "автопроверка запускается сама, если она не отключена "
-                    "в основном окне; после ручной правки нажмите кнопку ещё раз. "
-                    "Автопроверка не заменяет слова по словарю, если в тексте "
-                    "больше 200 незнакомых слов: это похоже на сленг или имена.\n"
+                    "останутся в списке замечаний. Сам текст во время просмотра "
+                    "не меняется и фокус не перескакивает: нажмите эту кнопку, "
+                    "когда действительно готовы принять исправления. Перед "
+                    "преобразованием автопроверка по-прежнему запускается сама. "
+                    "Она не заменяет слова по словарю, если в тексте больше "
+                    "200 незнакомых слов: это могут быть имена, сленг или "
+                    "обрывки слов.\n"
                     "«Применить правки и закрыть» запоминает изменённый текст для "
                     "следующего преобразования; исходный файл не изменяется. "
                     "«Отмена» отбрасывает все правки этого окна."
@@ -274,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
             self.undo_autofix_btn.Disable()
             autofix_actions.Add(self.undo_autofix_btn, 0)
             self.replacements_btn = wx.Button(
-                self, label="&Показать автозамены…"
+                self, label="&Показать изменения…"
             )
             self.replacements_btn.SetMinSize((220, 32))
             self.replacements_btn.Disable()
@@ -358,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
                     wx.EVT_BUTTON, lambda e: self._show_source_warnings()
                 )
             self.issues_list.Bind(wx.EVT_LISTBOX, self._on_issue_selected)
+            self.issues_list.Bind(wx.EVT_LISTBOX_DCLICK, lambda e: self._activate_issue())
+            self.issues_list.Bind(wx.EVT_CHAR_HOOK, self._on_issues_key)
             self.save_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_OK))
             self.cancel_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CANCEL))
             self.find_ctrl.Bind(wx.EVT_TEXT_ENTER, lambda e: self._find_next())
@@ -369,8 +406,6 @@ def main(argv: list[str] | None = None) -> int:
             self.Centre()
             self.block_list.SetFocus()
             self._update_action_states()
-            if self._autorun:
-                wx.CallAfter(self._run_autofix)
 
         def _kind_label(self, block: Block) -> str:
             label = self.KIND_LABELS.get(block.kind, "абзац")
@@ -402,7 +437,36 @@ def main(argv: list[str] | None = None) -> int:
             )
             self.Layout()
 
+        def _refresh_current_text(self) -> None:
+            """Обновить поле текущего абзаца, не сбрасывая позицию курсора."""
+
+            if self._current < 0 or self._current >= len(self.blocks):
+                return
+            new_text = self.blocks[self._current].text
+            if self.text_ctrl.GetValue() == new_text:
+                return
+            start, end = self.text_ctrl.GetSelection()
+            insertion = self.text_ctrl.GetInsertionPoint()
+            self._loading = True
+            try:
+                self.text_ctrl.ChangeValue(new_text)
+            finally:
+                self._loading = False
+            limit = len(new_text)
+            start = max(0, min(start, limit))
+            end = max(start, min(end, limit))
+            if start != end:
+                self.text_ctrl.SetInsertionPoint(end)
+                self.text_ctrl.SetSelection(start, end)
+            else:
+                self.text_ctrl.SetInsertionPoint(max(0, min(insertion, limit)))
+
         def _on_block_selected(self, event) -> None:
+            if self._current >= 0 and self._current != event.GetSelection():
+                # Обновляем превью только при уходе с абзаца, а не на каждый
+                # введённый символ: иначе экранный диктор слышит новый длинный
+                # пункт списка после каждого нажатия клавиши.
+                self._set_list_item(self._current)
             self._show_block(event.GetSelection())
             event.Skip()
 
@@ -429,10 +493,9 @@ def main(argv: list[str] | None = None) -> int:
                     level=old.level,
                     emphasis=[],
                 )
-                self._set_list_item(self._current)
                 self.changed_any = True
                 self._autofix_history.clear()
-                self._last_replacements = []
+                self._last_changes = []
                 self._selected_issue = None
                 if self._checked_once or self._check_running:
                     self._issues = []
@@ -540,12 +603,12 @@ def main(argv: list[str] | None = None) -> int:
             self.changed_any = True
             self._revision += 1
             self._autofix_history.clear()
-            self._last_replacements = []
+            self._last_changes = []
             self._selected_issue = None
             if self._check_running:
                 self._check_cancel.set()
             if current >= 0:
-                self._show_block(current)
+                self._refresh_current_text()
             self._issues = []
             self._selected_issue = None
             self._checked_once = False
@@ -563,10 +626,13 @@ def main(argv: list[str] | None = None) -> int:
 
         def _update_action_states(self) -> None:
             idle = not self._check_running
-            self.autofix_btn.Enable(idle)
+            # Кнопку, с которой запущена автопроверка, не отключаем: disabling
+            # сфокусированной кнопки в Windows передаёт фокус следующему
+            # элементу (часто списку замечаний) прямо посреди работы.
+            self.autofix_btn.Enable(idle or self._autofix_running)
             self.suggest_btn.Enable(idle)
             self.undo_autofix_btn.Enable(idle and bool(self._autofix_history))
-            self.replacements_btn.Enable(idle and bool(self._last_replacements))
+            self.replacements_btn.Enable(idle and bool(self._last_changes))
             word_issue = (
                 self._selected_issue is not None
                 and bool(self._selected_issue.word)
@@ -606,6 +672,11 @@ def main(argv: list[str] | None = None) -> int:
             if self._check_running or not self._autofix_history:
                 return
             snapshot = self._autofix_history.pop()
+            changed_indices = [
+                index
+                for index, (old, new) in enumerate(zip(self.blocks, snapshot))
+                if old.text != new.text
+            ]
             self.blocks = [
                 Block(
                     kind=block.kind,
@@ -619,14 +690,14 @@ def main(argv: list[str] | None = None) -> int:
                 self._current = 0 if self.blocks else -1
             self._revision += 1
             self.changed_any = True
-            for index in range(len(self.blocks)):
+            for index in changed_indices:
                 self._set_list_item(index)
             if self._current >= 0:
-                self._show_block(self._current)
+                self._refresh_current_text()
             self._issues = []
             self._selected_issue = None
             self._checked_once = False
-            self._last_replacements = []
+            self._last_changes = []
             self._filling_issues = True
             try:
                 self.issues_list.Clear()
@@ -642,16 +713,13 @@ def main(argv: list[str] | None = None) -> int:
             self._update_action_states()
 
         def _show_replacements(self) -> None:
-            if not self._last_replacements:
-                self.message_label.SetLabel("Словарных автозамен пока не было.")
+            if not self._last_changes:
+                self.message_label.SetLabel("Автоматических изменений пока не было.")
                 return
-            lines = [
-                f"{index}. «{old}» → «{new}»"
-                for index, (old, new) in enumerate(self._last_replacements, 1)
-            ]
+            lines = list(self._last_changes)
             dialog = wx.Dialog(
                 self,
-                title="Автоматические замены слов",
+                title="Что изменила автопроверка",
                 size=(640, 440),
                 style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
             )
@@ -659,8 +727,7 @@ def main(argv: list[str] | None = None) -> int:
             label = wx.StaticText(
                 dialog,
                 label=(
-                    f"Словарных автозамен: {len(lines)}. "
-                    "Было → стало:"
+                    f"Показано изменений: {len(lines)}. Было → стало."
                 ),
             )
             body.Add(label, 0, wx.ALL, 10)
@@ -668,7 +735,7 @@ def main(argv: list[str] | None = None) -> int:
                 dialog,
                 value="\n".join(lines),
                 style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_DONTWRAP,
-                name="Список автоматических замен слов",
+                name="Список изменений автопроверки",
             )
             text.SetMinSize((580, 280))
             body.Add(text, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
@@ -797,7 +864,6 @@ def main(argv: list[str] | None = None) -> int:
             )
             self.check_btn.SetLabel("&Остановить проверку")
             self.check_btn.Enable(True)
-            self.autofix_btn.Disable()
             self.suggest_btn.Disable()
             self._update_action_states()
             threading.Thread(
@@ -874,15 +940,28 @@ def main(argv: list[str] | None = None) -> int:
                 self._update_action_states()
                 return
 
+            changed_indices: list[int] = []
             if report.total_fixes:
                 self._autofix_history.append(previous_blocks)
-                self._last_replacements = list(report.replacements)
+                self._last_changes = describe_autofix_changes(
+                    previous_blocks, new_blocks
+                )
+                changed_indices = [
+                    index
+                    for index, (old, new) in enumerate(zip(previous_blocks, new_blocks))
+                    if old.text != new.text
+                ]
                 self.blocks = new_blocks
                 self._revision += 1
                 self.changed_any = True
-                for index in range(len(self.blocks)):
+                for index in changed_indices:
                     self._set_list_item(index)
-                self._show_block(self._current)
+                if changed_indices and self._current not in changed_indices:
+                    # Пользователь сам нажал «Исправить автоматически»:
+                    # показываем первый изменённый абзац, но фокус не отнимаем.
+                    self._select_block(changed_indices[0])
+                else:
+                    self._refresh_current_text()
 
             self._issues = list(report.remaining)
             self._selected_issue = None
@@ -938,8 +1017,17 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if report.replacements:
                 notes.append(
-                    f"Показать список замен: кнопка «Показать автозамены» "
-                    f"({len(report.replacements)})."
+                    f"Подробности: кнопка «Показать изменения» "
+                    f"(фрагментов: {len(self._last_changes)})."
+                )
+            elif report.mechanical_fixes and self._last_changes:
+                notes.append(
+                    f"Подробности: кнопка «Показать изменения» "
+                    f"(фрагментов: {len(self._last_changes)})."
+                )
+            if report.total_fixes and changed_indices:
+                notes.append(
+                    f"Первый изменённый абзац — {changed_indices[0] + 1}."
                 )
             if notes:
                 summary += "\n\n" + " ".join(notes)
@@ -951,8 +1039,6 @@ def main(argv: list[str] | None = None) -> int:
                 self,
             )
             self._update_action_states()
-            if self._issues:
-                self.issues_list.SetFocus()
 
         def _check_worker(self, generation, revision, blocks, cancel_event) -> None:
             tech: list[Issue] = []
@@ -1077,8 +1163,6 @@ def main(argv: list[str] | None = None) -> int:
                 wx.OK | (wx.ICON_WARNING if error else wx.ICON_INFORMATION),
                 self,
             )
-            if self._issues:
-                self.issues_list.SetFocus()
 
         def Destroy(self) -> bool:
             self._check_generation += 1
@@ -1101,7 +1185,19 @@ def main(argv: list[str] | None = None) -> int:
                 start = max(0, min(issue.start, len(text)))
                 end = start + 1 if issue.end is None else max(start, min(issue.end, len(text)))
                 self.text_ctrl.SetSelection(start, max(start, end))
-            self.text_ctrl.SetFocus()
+            # Фокус остаётся в списке замечаний: стрелки продолжают листать
+            # замечания. Для перехода в поле текста пользователь сам нажимает
+            # Enter или дважды активирует пункт.
+            event.Skip()
+
+        def _activate_issue(self) -> None:
+            if self._selected_issue is not None:
+                self.text_ctrl.SetFocus()
+
+        def _on_issues_key(self, event) -> None:
+            if event.GetKeyCode() in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
+                self._activate_issue()
+                return
             event.Skip()
 
         def _suggest_for_issue(self) -> None:
@@ -1339,11 +1435,6 @@ def main(argv: list[str] | None = None) -> int:
                 label="Проверять и исправлять текст перед преобразованием",
             )
             self.autofix_before_convert_check.SetValue(True)
-            self.autofix_autorun_check = wx.CheckBox(
-                params_parent,
-                label="Запускать проверку при открытии редактора автоматически",
-            )
-            self.autofix_autorun_check.SetValue(True)
             for check in (
                 self.separators_check,
                 self.all_separators_check,
@@ -1357,7 +1448,6 @@ def main(argv: list[str] | None = None) -> int:
                 self.emotion_text_check,
                 self.overwrite_check,
                 self.autofix_before_convert_check,
-                self.autofix_autorun_check,
             ):
                 params_box.Add(check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
             root.Add(params_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
@@ -1422,7 +1512,6 @@ def main(argv: list[str] | None = None) -> int:
                 ("page_numbers", self.page_numbers_check),
                 ("overwrite", self.overwrite_check),
                 ("autofix_before_convert", self.autofix_before_convert_check),
-                ("autofix_autorun", self.autofix_autorun_check),
             ):
                 if key in data:
                     widget.SetValue(bool(data[key]))
@@ -1452,6 +1541,7 @@ def main(argv: list[str] | None = None) -> int:
             data = load_settings()
             data.pop("output_russian_brl", None)
             data.pop("output_brf", None)
+            data.pop("autofix_autorun", None)
             data.update({
                 "width": self.width_spin.GetValue(),
                 "indent": self.indent_spin.GetValue(),
@@ -1474,7 +1564,6 @@ def main(argv: list[str] | None = None) -> int:
                 "output_emotion_text": self.emotion_text_check.GetValue(),
                 "overwrite": self.overwrite_check.GetValue(),
                 "autofix_before_convert": self.autofix_before_convert_check.GetValue(),
-                "autofix_autorun": self.autofix_autorun_check.GetValue(),
                 "output_dir": self.output_ctrl.GetValue().strip(),
             })
             try:
@@ -1569,7 +1658,6 @@ def main(argv: list[str] | None = None) -> int:
                 self.clean_text_check, self.emotion_text_check,
                 self.overwrite_check,
                 self.autofix_before_convert_check,
-                self.autofix_autorun_check,
             ):
                 widget.Enable(not self.busy)
             self.all_separators_check.Enable(
@@ -1636,7 +1724,6 @@ def main(argv: list[str] | None = None) -> int:
                 path,
                 blocks,
                 warnings,
-                autorun=self.autofix_autorun_check.GetValue(),
             )
             result = dialog.ShowModal()
             if result == wx.ID_OK:

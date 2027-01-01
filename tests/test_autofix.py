@@ -14,6 +14,7 @@ from brf_converter.autofix import (
 )
 from brf_converter.models import Block
 from brf_converter.emphasis import remap_spans
+from brf_converter.gui import describe_autofix_changes
 from brf_converter.spellcheck import RussianSpellchecker
 
 
@@ -40,6 +41,18 @@ def test_fix_mechanical_cleans_spaces_inside_brackets_and_guillemets():
     fixed, count = fix_mechanical("Это ( пример ) и « слово».")
     assert fixed == "Это (пример) и «слово»."
     assert count == 3
+
+
+def test_mechanical_fixes_are_listed_even_when_there_are_no_spelling_replacements(checker):
+    blocks = [Block("paragraph", "Привет ( мир ) !"), Block("paragraph", "Без изменений.")]
+    fixed, report = auto_fix_blocks(blocks, checker)
+    assert report.mechanical_fixes > 0
+    assert report.replacements == []
+    lines = describe_autofix_changes(blocks, fixed)
+    assert lines
+    assert all(line.startswith("Абзац 1:") for line in lines)
+    assert any("→" in line for line in lines)
+    assert not any(line.startswith("Абзац 2:") for line in lines)
 
 
 def test_fix_mechanical_adds_missing_spaces_around_brackets():
