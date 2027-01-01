@@ -1281,6 +1281,11 @@ def main(argv: list[str] | None = None) -> int:
                 params_parent, label="Готовить TXT для встроенного переводчик&а eMotion"
             )
             self.emotion_text_check.SetValue(True)
+            self.russian_brl_check = wx.CheckBox(
+                params_parent,
+                label="Готовить BRL дл&я русского кода Braille eMotion",
+            )
+            self.russian_brl_check.SetValue(True)
             self.overwrite_check = wx.CheckBox(
                 params_parent, label="Разре&шить перезапись готовых файлов"
             )
@@ -1306,6 +1311,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.page_numbers_check,
                 self.clean_text_check,
                 self.emotion_text_check,
+                self.russian_brl_check,
                 self.overwrite_check,
                 self.autofix_before_convert_check,
                 self.autofix_autorun_check,
@@ -1373,6 +1379,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("page_numbers", self.page_numbers_check),
                 ("output_clean_text", self.clean_text_check),
                 ("output_emotion_text", self.emotion_text_check),
+                ("output_russian_brl", self.russian_brl_check),
                 ("overwrite", self.overwrite_check),
                 ("autofix_before_convert", self.autofix_before_convert_check),
                 ("autofix_autorun", self.autofix_autorun_check),
@@ -1406,6 +1413,7 @@ def main(argv: list[str] | None = None) -> int:
                 "page_numbers": self.page_numbers_check.GetValue(),
                 "output_clean_text": self.clean_text_check.GetValue(),
                 "output_emotion_text": self.emotion_text_check.GetValue(),
+                "output_russian_brl": self.russian_brl_check.GetValue(),
                 "overwrite": self.overwrite_check.GetValue(),
                 "autofix_before_convert": self.autofix_before_convert_check.GetValue(),
                 "autofix_autorun": self.autofix_autorun_check.GetValue(),
@@ -1500,7 +1508,7 @@ def main(argv: list[str] | None = None) -> int:
                 self.all_separators_check, self.footnotes_check, self.hyphenation_check,
                 self.emphasis_check, self.inline_footnotes_check, self.toc_check,
                 self.page_numbers_check, self.page_lines_spin, self.clean_text_check,
-                self.emotion_text_check,
+                self.emotion_text_check, self.russian_brl_check,
                 self.overwrite_check,
                 self.autofix_before_convert_check,
                 self.autofix_autorun_check,
@@ -1796,8 +1804,8 @@ def main(argv: list[str] | None = None) -> int:
         def _about(self) -> None:
             wx.MessageBox(
                 f"BRF Converter\nВерсия {__version__}\n\n"
-                "Русский литературный Брайль, стандартный BRF для тактильных дисплеев, "
-                "очистка текста и пакетная обработка.",
+                "Русский литературный Брайль, стандартный BRF и BRL для русского кода "
+                "Braille eMotion, очистка текста и пакетная обработка.",
                 "О программе",
                 wx.OK | wx.ICON_INFORMATION,
                 self,
@@ -1813,6 +1821,7 @@ def main(argv: list[str] | None = None) -> int:
                 top_level_only_separators=not self.all_separators_check.GetValue(),
                 output_clean_text=self.clean_text_check.GetValue(),
                 output_emotion_text=self.emotion_text_check.GetValue(),
+                output_russian_brl=self.russian_brl_check.GetValue(),
                 include_footnotes=self.footnotes_check.GetValue(),
                 hyphenate=self.hyphenation_check.GetValue(),
                 emphasis=self.emphasis_check.GetValue(),
@@ -1996,6 +2005,8 @@ def main(argv: list[str] | None = None) -> int:
                 self._log(f"[{index}/{total}] {result.input_path.name}: {result.message}")
                 if result.brf_path:
                     self._log(f"    BRF: {result.brf_path}")
+                if result.russian_brl_path:
+                    self._log(f"    BRL для русского кода: {result.russian_brl_path}")
                 if result.text_path:
                     self._log(f"    TXT: {result.text_path}")
                 if result.emotion_path:

@@ -18,6 +18,11 @@ from .models import (
     ConversionResult,
 )
 from .normalize import normalize_inline
+from .russian_brl import (
+    RUSSIAN_BRL_SUFFIX,
+    encode_russian_brl,
+    validate_russian_brl,
+)
 from .validator import validate_brf, validate_clean_text, validate_emotion_text
 
 
@@ -70,25 +75,31 @@ def _without_footnotes(blocks: list[Block]) -> list[Block]:
     return result
 
 
-def _candidate_paths(input_path: Path, output_dir: Path) -> tuple[Path, Path, Path]:
+def _candidate_paths(
+    input_path: Path, output_dir: Path
+) -> tuple[Path, Path, Path, Path]:
     stem = input_path.stem
     return (
         output_dir / f"{stem}-braille.brf",
+        output_dir / f"{stem}{RUSSIAN_BRL_SUFFIX}",
         output_dir / f"{stem}-text.txt",
         output_dir / f"{stem}-emotion.txt",
     )
 
 
-def _unique_paths(input_path: Path, output_dir: Path) -> tuple[Path, Path, Path]:
-    brf, txt, emotion = _candidate_paths(input_path, output_dir)
-    if not brf.exists() and not txt.exists() and not emotion.exists():
-        return brf, txt, emotion
+def _unique_paths(
+    input_path: Path, output_dir: Path
+) -> tuple[Path, Path, Path, Path]:
+    brf, russian, txt, emotion = _candidate_paths(input_path, output_dir)
+    if not brf.exists() and not russian.exists() and not txt.exists() and not emotion.exists():
+        return brf, russian, txt, emotion
     for n in range(2, 10000):
         b = brf.with_name(f"{brf.stem} ({n}){brf.suffix}")
+        r = russian.with_name(f"{russian.stem} ({n}){russian.suffix}")
         t = txt.with_name(f"{txt.stem} ({n}){txt.suffix}")
         e = emotion.with_name(f"{emotion.stem} ({n}){emotion.suffix}")
-        if not b.exists() and not t.exists() and not e.exists():
-            return b, t, e
+        if not b.exists() and not r.exists() and not t.exists() and not e.exists():
+            return b, r, t, e
     raise ConversionError("не удалось подобрать свободное имя для результата")
 
 
@@ -216,11 +227,12 @@ def convert_file(
         raise ConversionError("BRF не прошёл проверку: " + "; ".join(problems))
 
     if opts.overwrite:
-        brf_path, text_path, emotion_path = _candidate_paths(src, out_dir)
+        brf_path, russian_brl_path, text_path, emotion_path = _candidate_paths(src, out_dir)
     else:
-        brf_path, text_path, emotion_path = _unique_paths(src, out_dir)
+        brf_path, russian_brl_path, text_path, emotion_path = _unique_paths(src, out_dir)
 
-    _write_atomic(brf_path, content.encode("ascii"))
+    brf_bytes = content.encode("ascii")
+    _write_atomic(brf_path, brf_bytes)
     result = ConversionResult(
         input_path=src,
         ok=True,
@@ -228,8 +240,21 @@ def convert_file(
         warnings=_dedupe(warnings),
         block_count=len(blocks),
         line_count=final_line_count,
-        output_bytes=len(content.encode("ascii")),
+        output_bytes=len(brf_bytes),
     )
+
+    if opts.output_russian_brl:
+        russian_brl = encode_russian_brl(content)
+        russian_problems = validate_russian_brl(
+            russian_brl, width=opts.width, allow_form_feed=opts.page_numbers
+        )
+        if russian_problems:
+            raise ConversionError(
+                "BRL для русского кода не прошёл проверку: "
+                + "; ".join(russian_problems)
+            )
+        _write_atomic(russian_brl_path, russian_brl)
+        result.russian_brl_path = russian_brl_path
 
     if opts.output_clean_text:
         clean = render_clean_text(blocks)

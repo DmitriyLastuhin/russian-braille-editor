@@ -31,6 +31,7 @@ class ConversionOptions:
     top_level_only_separators: bool = True
     output_clean_text: bool = True
     output_emotion_text: bool = True
+    output_russian_brl: bool = True
     include_footnotes: bool = True
     hyphenate: bool = True
     emphasis: bool = True
@@ -46,6 +47,7 @@ class ConversionResult:
     input_path: Path
     ok: bool
     brf_path: Path | None = None
+    russian_brl_path: Path | None = None
     text_path: Path | None = None
     emotion_path: Path | None = None
     message: str = ""

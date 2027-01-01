@@ -84,6 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-emotion-text", action="store_true",
         help="не сохранять TXT для встроенного переводчика eMotion",
     )
+    p.add_argument(
+        "--no-russian-brl", action="store_true",
+        help=(
+            "не создавать BRL для русского кода Braille eMotion "
+            "(CP866, однобайтовые клетки)"
+        ),
+    )
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--no-footnotes", action="store_true")
     p.add_argument("--no-emphasis", action="store_true",
@@ -162,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
         top_level_only_separators=not args.all_heading_separators,
         output_clean_text=not args.no_text,
         output_emotion_text=not args.no_emotion_text,
+        output_russian_brl=not args.no_russian_brl,
         include_footnotes=not args.no_footnotes,
         emphasis=not args.no_emphasis,
         inline_footnotes=not args.no_inline_footnotes,
@@ -176,6 +184,8 @@ def main(argv: list[str] | None = None) -> int:
         prefix = f"[{index}/{total}]"
         if result.ok:
             print(f"{prefix} OK: {result.input_path.name} -> {result.brf_path}")
+            if result.russian_brl_path:
+                print(f"    BRL для русского кода: {result.russian_brl_path}")
             if result.emotion_path:
                 print(f"    для eMotion: {result.emotion_path}")
             if result.text_path:

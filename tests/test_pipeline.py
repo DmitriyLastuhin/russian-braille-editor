@@ -8,6 +8,7 @@ from brf_converter.extractors.dispatch import SUPPORTED_EXTENSIONS
 from brf_converter.models import ConversionError, ConversionOptions
 from brf_converter.pipeline import convert_file, convert_many
 from brf_converter.pipeline import prepare_blocks
+from brf_converter.russian_brl import decode_russian_brl, validate_russian_brl
 from brf_converter.validator import (
     validate_brf,
     validate_clean_text,
@@ -39,6 +40,7 @@ def test_all_formats_end_to_end(tmp_path, suffix, maker):
     assert result.brf_path and result.brf_path.exists()
     assert result.text_path and result.text_path.exists()
     assert result.emotion_path and result.emotion_path.exists()
+    assert result.russian_brl_path and result.russian_brl_path.exists()
     data = result.brf_path.read_bytes()
     assert data
     text = data.decode("ascii")
@@ -46,6 +48,10 @@ def test_all_formats_end_to_end(tmp_path, suffix, maker):
     assert not any(ord(ch) > 127 for ch in text)
     assert validate_clean_text(result.text_path.read_text("utf-8-sig")) == []
     assert validate_emotion_text(result.emotion_path.read_bytes().decode("utf-8")) == []
+    russian_brl = result.russian_brl_path.read_bytes()
+    assert len(russian_brl) == len(data)
+    assert decode_russian_brl(russian_brl).encode("ascii") == data
+    assert validate_russian_brl(russian_brl, allow_form_feed=True) == []
     assert result.line_count > 0
     # Source file must stay unchanged.
     assert source.stat().st_size > 0
