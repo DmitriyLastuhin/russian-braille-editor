@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 
 from . import __version__
+from .autofix import auto_fix_blocks
 from .drafts import load_draft, remove_draft, save_draft
 from .extractors.dispatch import SUPPORTED_EXTENSIONS, detect_format
 from .folder_layout import output_subdir, unique_folder_label
@@ -100,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
             self._selected_issue: Issue | None = None
             self._revision = 0
             self._check_running = False
+            self._autofix_running = False
             self._check_cancel = threading.Event()
             self._check_generation = 0
 
@@ -114,6 +116,11 @@ def main(argv: list[str] | None = None) -> int:
                     "«Проверить ошибки» только показывает замечания и подсказки. "
                     "Она ничего не исправляет и не изменяет текст. После любой "
                     "правки запустите проверку заново.\n"
+                    "«Исправить автоматически» исправит однозначные механические "
+                    "ошибки и уверенно распознанные опечатки; спорные слова "
+                    "останутся в списке замечаний. При открытии редактора "
+                    "автопроверка запускается сама; после ручной правки "
+                    "нажмите кнопку ещё раз.\n"
                     "«Применить правки и закрыть» запоминает изменённый текст для "
                     "следующего преобразования; исходный файл не изменяется. "
                     "«Отмена» отбрасывает все правки этого окна."
@@ -195,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
             self.check_btn = wx.Button(self, label="&Проверить ошибки")
             self.check_btn.SetMinSize((200, 32))
             check_row.Add(self.check_btn, 0)
+            self.autofix_btn = wx.Button(self, label="&Исправить автоматически")
+            self.autofix_btn.SetMinSize((230, 32))
+            check_row.Add(self.autofix_btn, 0, wx.LEFT, 8)
             self.suggest_btn = wx.Button(self, label="Подсказать &замену")
             self.suggest_btn.SetMinSize((190, 32))
             check_row.Add(self.suggest_btn, 0, wx.LEFT, 8)
@@ -203,9 +213,10 @@ def main(argv: list[str] | None = None) -> int:
             self.issues_label = wx.StaticText(
                 self,
                 label=(
-                    "Проверка ещё не выполнялась. Нажмите «Проверить ошибки»: "
-                    "она покажет замечания по словарю и правилам оформления, "
-                    "но не будет исправлять текст."
+                    "Проверка ещё не выполнялась. «Проверить ошибки» покажет "
+                    "замечания по словарю и правилам оформления, но не будет "
+                    "исправлять текст. «Исправить автоматически» внесёт только "
+                    "однозначные исправления."
                 ),
             )
             root.Add(self.issues_label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
@@ -239,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             self.replace_btn.Bind(wx.EVT_BUTTON, lambda e: self._replace_one())
             self.replace_all_btn.Bind(wx.EVT_BUTTON, lambda e: self._replace_all())
             self.check_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_checks())
+            self.autofix_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_autofix())
             self.suggest_btn.Bind(wx.EVT_BUTTON, lambda e: self._suggest_for_issue())
             self.issues_list.Bind(wx.EVT_LISTBOX, self._on_issue_selected)
             self.save_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_OK))
@@ -251,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
                 self._show_block(0)
             self.Centre()
             self.block_list.SetFocus()
+            wx.CallAfter(self._run_autofix)
 
         def _kind_label(self, block: Block) -> str:
             label = self.KIND_LABELS.get(block.kind, "абзац")
@@ -457,11 +470,148 @@ def main(argv: list[str] | None = None) -> int:
             self.issues_label.SetLabel("Идёт проверка текста…")
             self.check_btn.SetLabel("&Остановить проверку")
             self.suggest_btn.Disable()
+            self.autofix_btn.Disable()
+            self._autofix_running = False
             threading.Thread(
                 target=self._check_worker,
                 args=(generation, revision, blocks, self._check_cancel),
                 daemon=True,
             ).start()
+
+        def _run_autofix(self) -> None:
+            if self._check_running:
+                return
+            self._check_running = True
+            self._autofix_running = True
+            self._check_cancel = threading.Event()
+            self._check_generation += 1
+            generation = self._check_generation
+            revision = self._revision
+            blocks = self.get_blocks()
+            self._issues = []
+            self._selected_issue = None
+            self._checked_once = False
+            self._filling_issues = True
+            try:
+                self.issues_list.Clear()
+                self.issues_list.SetSelection(-1)
+            finally:
+                self._filling_issues = False
+            self.message_label.SetLabel("")
+            self.issues_label.SetLabel(
+                "Идёт автоматическая проверка и исправление текста…"
+            )
+            self.check_btn.SetLabel("&Остановить проверку")
+            self.check_btn.Enable(True)
+            self.autofix_btn.Disable()
+            self.suggest_btn.Disable()
+            threading.Thread(
+                target=self._autofix_worker,
+                args=(generation, revision, blocks, self._check_cancel),
+                daemon=True,
+            ).start()
+
+        def _autofix_worker(self, generation, revision, blocks, cancel_event) -> None:
+            new_blocks = None
+            report = None
+            error = None
+            try:
+                checker = get_russian_spellchecker()
+                new_blocks, report = auto_fix_blocks(
+                    blocks, checker, cancel_event=cancel_event
+                )
+            except Exception as exc:
+                error = str(exc)
+            wx.CallAfter(
+                self._finish_autofix,
+                generation,
+                revision,
+                new_blocks,
+                report,
+                error,
+                cancel_event.is_set(),
+            )
+
+        def _finish_autofix(
+            self, generation, revision, new_blocks, report, error, cancelled
+        ) -> None:
+            if generation != self._check_generation:
+                return
+            self._check_running = False
+            self._autofix_running = False
+            self.check_btn.SetLabel("&Проверить ошибки")
+            self.autofix_btn.Enable(True)
+            self.suggest_btn.Enable(True)
+            if error:
+                self.issues_label.SetLabel(
+                    f"Не удалось выполнить автоматическую проверку: {error}"
+                )
+                wx.MessageBox(
+                    self.issues_label.GetLabel(),
+                    "Автоматическая проверка",
+                    wx.OK | wx.ICON_ERROR,
+                    self,
+                )
+                return
+            if cancelled or report is None or revision != self._revision:
+                self.issues_label.SetLabel(
+                    "Автоматическая проверка остановлена: текст изменён. "
+                    "Нажмите «Проверить ошибки» ещё раз."
+                )
+                return
+
+            if report.total_fixes:
+                self.blocks = new_blocks
+                self._revision += 1
+                self.changed_any = True
+                for index in range(len(self.blocks)):
+                    self._set_list_item(index)
+                self._show_block(self._current)
+
+            self._issues = list(report.remaining)
+            self._selected_issue = None
+            self._checked_once = True
+            self._filling_issues = True
+            try:
+                self.issues_list.Set(
+                    [
+                        f"Абзац {issue.block_index + 1}: {issue.message}"
+                        for issue in self._issues
+                    ]
+                )
+                self.issues_list.SetSelection(-1)
+            finally:
+                self._filling_issues = False
+
+            if report.remaining_total:
+                summary = (
+                    f"Автоматически исправлено: {report.total_fixes} "
+                    f"(механических: {report.mechanical_fixes}, "
+                    f"по словарю: {report.spelling_fixes}); "
+                    f"изменено абзацев: {report.changed_blocks}. "
+                    f"Осталось замечаний: {report.remaining_total}, "
+                    f"из них по словарю: {report.remaining_spelling}. "
+                    "Оставшиеся проверьте вручную в списке «Замечания проверки»."
+                )
+            elif report.total_fixes:
+                summary = (
+                    f"Автоматически исправлено: {report.total_fixes} "
+                    f"(механических: {report.mechanical_fixes}, "
+                    f"по словарю: {report.spelling_fixes}); "
+                    f"изменено абзацев: {report.changed_blocks}. "
+                    "Проверка после исправления: замечаний не осталось."
+                )
+            else:
+                summary = "Автоматически исправлять нечего: замечаний не найдено."
+            self.issues_label.SetLabel(summary)
+            wx.MessageBox(
+                summary,
+                "Автоматическая проверка и исправление",
+                wx.OK | (wx.ICON_WARNING if report.remaining_total else wx.ICON_INFORMATION),
+                self,
+            )
+            if self._issues:
+                self.issues_list.SetFocus()
 
         def _check_worker(self, generation, revision, blocks, cancel_event) -> None:
             tech: list[Issue] = []
@@ -537,6 +687,7 @@ def main(argv: list[str] | None = None) -> int:
             self._check_running = False
             self.check_btn.SetLabel("&Проверить ошибки")
             self.suggest_btn.Enable(True)
+            self.autofix_btn.Enable(True)
             if cancelled:
                 if revision == self._revision:
                     self.issues_label.SetLabel("Проверка остановлена.")
