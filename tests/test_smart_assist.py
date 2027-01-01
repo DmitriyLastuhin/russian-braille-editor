@@ -11,7 +11,9 @@ from brf_converter.smart_assist import (
     SmartAssistError,
     SmartDownloadCancelled,
     download_model,
+    model_candidate_acceptable,
     safe_correct_block,
+    sanitize_model_candidate,
 )
 
 
@@ -142,3 +144,12 @@ def test_safe_correct_rejects_changed_punctuation_or_proper_name():
         old, [], True,
     )
     assert safe_correct_block(old, old.replace(".", "!"), checker)[0] == old
+
+
+def test_whole_text_sanitizer_removes_invented_particle_but_keeps_word_fix():
+    old = "Многое из того, что глухне смогли сами узнать, нуждается в разъяснении."
+    bad = "Многое из того, что глухие не смогли сами узнать, нуждается в разъяснении."
+    cleaned = sanitize_model_candidate(old, bad)
+    assert cleaned == "Многое из того, что глухие смогли сами узнать, нуждается в разъяснении."
+    assert model_candidate_acceptable(old, cleaned)
+    assert sanitize_model_candidate(old, old.replace("разъяснении", "разъяснении 2")) is None

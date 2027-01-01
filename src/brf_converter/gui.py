@@ -1729,6 +1729,8 @@ def main(argv: list[str] | None = None) -> int:
                     result = improve_blocks(
                         blocks, spellchecker=get_russian_spellchecker(), engine=engine,
                         cancel_event=cancel,
+                        full_text=True,
+                        workers=1,
                         progress=lambda done, total: wx.CallAfter(
                             self._smart_progress, generation, done, total
                         ),
@@ -1766,15 +1768,15 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     self._refresh_current()
             summary = (
-                f"Умное исправление завершено. Принято исправлений слов: {len(result.corrections)} "
-                f"в {len(changed)} абзацах. Требуют ручной проверки абзацев: {len(result.uncertain)}."
+                f"Умное исправление всей книги завершено. Исправлено абзацев: {len(changed)}. "
+                f"Осталось проблемных абзацев: {len(result.uncertain)}."
             )
             if result.uncertain:
                 summary += " Номера: " + ", ".join(str(i + 1) for i in result.uncertain[:20])
                 if len(result.uncertain) > 20:
                     summary += "…"
             if changed:
-                summary += " Подробности — кнопка «Показать изменения…»."
+                summary += " Подробности — кнопка «Показать изменения…»; отменить всё можно кнопкой «Вернуть до исправлений»."
             self._announce(summary)
 
     class ConverterFrame(wx.Frame):

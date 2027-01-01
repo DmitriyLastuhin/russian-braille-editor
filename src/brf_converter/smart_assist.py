@@ -17,6 +17,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -225,6 +227,62 @@ class SmartResult:
 
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)*")
 _DIGIT_RE = re.compile(r"\d")
+_PROTECTED_WORDS = {"не", "ни", "же", "ли", "бы", "разве", "неужели"}
+
+
+def _without_extra_protected_words(original: str, candidate: str) -> str:
+    """Убрать из ответа модели добавленные ею отрицания и частицы.
+
+    Полезные исправления остаются. Например, «глухне смогли» → модель
+    «глухие не смогли» превращается в «глухие смогли».
+    """
+
+    old_counts = Counter(w.casefold() for w in _WORD_RE.findall(original))
+    for word in _PROTECTED_WORDS:
+        matches = [
+            m for m in _WORD_RE.finditer(candidate) if m.group(0).casefold() == word
+        ]
+        extra = len(matches) - old_counts[word]
+        for match in reversed(matches[-extra:] if extra > 0 else []):
+            start, end = match.span()
+            left, right = candidate[:start], candidate[end:]
+            if right.startswith(" "):
+                right = right[1:]
+            elif left.endswith(" "):
+                left = left[:-1]
+            candidate = left + right
+    return candidate
+
+
+def sanitize_model_candidate(original: str, candidate: str) -> str | None:
+    """Отсечь явно опасный ответ модели для автоматического применения.
+
+    Для всего текста принимаем разумную языковую правку ИИ (включая имена и
+    ссылки), но не допускаем появления новых отрицаний/частиц, исчезновения
+    или подмены чисел и слишком большой переделки абзаца.
+    """
+
+    if not candidate or not candidate.strip():
+        return None
+    ratio = len(candidate) / max(1, len(original))
+    if ratio < 0.65 or ratio > 1.6:
+        return None
+    if "\n\n" in candidate or "\r" in candidate:
+        return None
+    # Числа и даты должны остаться теми же (кроме исправления пробелов вокруг).
+    if Counter(re.findall(r"\d+", original)) != Counter(re.findall(r"\d+", candidate)):
+        return None
+    cleaned = _without_extra_protected_words(original, candidate)
+    old_counts = Counter(w.casefold() for w in _WORD_RE.findall(original))
+    new_counts = Counter(w.casefold() for w in _WORD_RE.findall(cleaned))
+    for word in _PROTECTED_WORDS:
+        if new_counts[word] > old_counts[word]:
+            return None
+    return cleaned
+
+
+def model_candidate_acceptable(original: str, candidate: str) -> bool:
+    return sanitize_model_candidate(original, candidate) is not None
 
 
 def _words_and_gaps(text: str) -> tuple[list[str], list[str]]:
@@ -298,7 +356,7 @@ def safe_correct_block(
     return out, changes, False
 
 
-SMART_SYSTEM_PROMPT = """Ты корректор русского текста, распознанного OCR. Исправляй только явные ошибки распознавания букв внутри слов, повторяющиеся буквы и лишние пробелы внутри слов. НИКОГДА не добавляй и не удаляй слова, частицы, не переставляй слова, не переписывай стиль. Если требуется вставка или удаление целого слова — оставь фрагмент. Сохраняй имена, фамилии, церковные имена, аббревиатуры, числа, ссылки, регистр, пунктуацию и написание е/ё. Верни СТРОГО JSON {"text":"исправленный текст"} без пояснений."""
+SMART_SYSTEM_PROMPT = """Ты корректор русского текста, распознанного OCR. Исправляй только явные ошибки распознавания букв внутри слов (например, «глухне» → «глухие», «окормленпп» → «окормлении»), повторяющиеся буквы и лишние пробелы внутри слов. НИКОГДА не добавляй и не удаляй слова, частицы («не», «и», «же» и т. п.), не переставляй слова, не переписывай стиль. Если для осмысленного исправления требуется вставить или удалить целое слово — оставь этот фрагмент без изменений. Сохраняй имена собственные, фамилии, церковные имена, аббревиатуры, числа, номера страниц и ссылки; сомнительные написания оставляй без изменений. Сохраняй написание е/ё как в исходнике: не заменяй «е» на «ё» и обратно. Не меняй знаки препинания, скобки и регистр первой буквы: это делает другая проверка. Исправляй только испорченные слова, а не нормализуй орфографию. Верни СТРОГО JSON {"text":"исправленный текст"} без пояснений."""
 
 
 class LocalSmartEngine:
@@ -402,6 +460,8 @@ def improve_blocks(
     spellchecker,
     engine: LocalSmartEngine,
     only_unknown: bool = True,
+    full_text: bool = False,
+    workers: int = 1,
     cancel_event: threading.Event | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> SmartResult:
@@ -422,28 +482,66 @@ def improve_blocks(
             if not has_unknown:
                 continue
         targets.append(i)
-    for number, index in enumerate(targets, 1):
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        original = blocks[index].text
-        if len(original) > 1800:
-            uncertain.append(index)
-            continue
+    completed = 0
+
+    def correct_one(index: int) -> tuple[int, str | None]:
         try:
-            candidate = engine.correct(original)
+            return index, engine.correct(blocks[index].text)
         except SmartAssistError:
+            return index, None
+
+    def accept(index: int, candidate: str | None) -> None:
+        nonlocal completed
+        original = blocks[index].text
+        if candidate is None:
             uncertain.append(index)
-            continue
-        fixed, changes, is_uncertain = safe_correct_block(original, candidate, spellchecker)
+            return
+        fixed: str
+        changes: list[tuple[str, str]] = []
+        is_uncertain = False
+        whole = sanitize_model_candidate(original, candidate) if full_text else None
+        if full_text and whole is not None:
+            # Режим всего текста: принимаем связную правку ИИ целиком, но
+            # только после проверки на новые отрицания и подмену чисел.
+            fixed = whole.strip()
+            if fixed != original:
+                old_words = _WORD_RE.findall(original)
+                new_words = _WORD_RE.findall(fixed)
+                changes = [
+                    (old, new) for old, new in zip(old_words, new_words) if old != new
+                ][:200]
+        elif full_text:
+            # Если опасная правка отклонена — не оставляем абзац совсем без
+            # помощи: пробуем принять только одиночные безопасные слова.
+            fixed, changes, is_uncertain = safe_correct_block(original, candidate, spellchecker)
+        else:
+            fixed, changes, is_uncertain = safe_correct_block(original, candidate, spellchecker)
         if is_uncertain:
             uncertain.append(index)
-            continue
-        if changes and fixed != original:
+        elif fixed != original:
             out[index] = Block(
                 out[index].kind, fixed, out[index].level, []  # смещения стилей изменились
             )
             for old_word, new_word in changes:
                 corrections.append(SafeCorrection(index, original, fixed, old_word, new_word))
+        completed += 1
         if progress:
-            progress(number, len(targets))
+            progress(completed, len(targets))
+
+    if workers > 1 and len(targets) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(correct_one, index) for index in targets]
+            for future in as_completed(futures):
+                if cancel_event is not None and cancel_event.is_set():
+                    for pending in futures:
+                        pending.cancel()
+                    break
+                index, candidate = future.result()
+                accept(index, candidate)
+    else:
+        for index in targets:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            _, candidate = correct_one(index)
+            accept(index, candidate)
     return SmartResult(out, corrections, uncertain)
