@@ -1132,6 +1132,7 @@ def main(argv: list[str] | None = None) -> int:
             self.SetMinSize((760, 640))
             self.inputs: list[Path] = []
             self.busy = False
+            self._closing = False
             self.cancel_event = threading.Event()
             self._done_indices: set[int] = set()
             self.edited_documents: dict[Path, tuple[list[Block], list[str]]] = {}
@@ -1198,11 +1199,11 @@ def main(argv: list[str] | None = None) -> int:
             root.Add(self.file_list, 2, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
             out_sizer = wx.BoxSizer(wx.HORIZONTAL)
-            out_label = wx.StaticText(panel, label="&Папка результата:")
+            out_label = wx.StaticText(panel, label="Папка резу&льтата:")
             self.output_ctrl = wx.TextCtrl(
                 panel, value=str(self._out_dir), name="Папка результата"
             )
-            self.choose_output_btn = wx.Button(panel, label="В&ыбрать…")
+            self.choose_output_btn = wx.Button(panel, label="Вы&брать…")
             self.choose_output_btn.SetMinSize((110, 30))
             out_sizer.Add(out_label, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
             out_sizer.Add(self.output_ctrl, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
@@ -1245,15 +1246,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             self.separators_check.SetValue(True)
             self.all_separators_check = wx.CheckBox(
-                params_parent, label="Разделять &все уровни заголовков, а не только верхний"
+                params_parent, label="Разделять все &уровни заголовков, а не только верхний"
             )
             self.all_separators_check.SetValue(False)
             self.footnotes_check = wx.CheckBox(
-                params_parent, label="Сохранять &сноски и примечания"
+                params_parent, label="Сохранять сноски &и примечания"
             )
             self.footnotes_check.SetValue(True)
             self.hyphenation_check = wx.CheckBox(
-                params_parent, label="&Переносить длинные слова по слогам"
+                params_parent, label="Переносить длинн&ые слова по слогам"
             )
             self.hyphenation_check.SetValue(True)
             self.emphasis_check = wx.CheckBox(
@@ -1265,7 +1266,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             self.inline_footnotes_check.SetValue(True)
             self.toc_check = wx.CheckBox(
-                params_parent, label="Добавлять &оглавление"
+                params_parent, label="Добавлять о&главление"
             )
             self.toc_check.SetValue(True)
             self.page_numbers_check = wx.CheckBox(
@@ -1273,15 +1274,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             self.page_numbers_check.SetValue(True)
             self.clean_text_check = wx.CheckBox(
-                params_parent, label="Сохранять очищенный &текст TXT"
+                params_parent, label="Сохранять очищ&енный текст TXT"
             )
             self.clean_text_check.SetValue(True)
             self.emotion_text_check = wx.CheckBox(
-                params_parent, label="Готовить TXT для встроенного переводчика &eMotion"
+                params_parent, label="Готовить TXT для встроенного переводчик&а eMotion"
             )
             self.emotion_text_check.SetValue(True)
             self.overwrite_check = wx.CheckBox(
-                params_parent, label="&Разрешить перезапись готовых файлов"
+                params_parent, label="Разре&шить перезапись готовых файлов"
             )
             self.overwrite_check.SetValue(False)
             self.autofix_before_convert_check = wx.CheckBox(
@@ -1313,7 +1314,7 @@ def main(argv: list[str] | None = None) -> int:
             root.Add(params_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
             action_sizer = wx.BoxSizer(wx.HORIZONTAL)
-            self.convert_btn = wx.Button(panel, label="&Преобразовать")
+            self.convert_btn = wx.Button(panel, label="Преобразо&вать")
             self.convert_btn.SetMinSize((170, 38))
             self.cancel_btn = wx.Button(panel, label="О&становить")
             self.cancel_btn.SetMinSize((130, 38))
@@ -1327,6 +1328,7 @@ def main(argv: list[str] | None = None) -> int:
             self.status_label = wx.StaticText(panel, label="Файлы не выбраны.")
             root.Add(self.status_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
             self.gauge = wx.Gauge(panel, range=100, style=wx.GA_HORIZONTAL)
+            self.gauge.SetName("Ход преобразования")
             self.gauge.SetValue(0)
             root.Add(self.gauge, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
@@ -1454,6 +1456,7 @@ def main(argv: list[str] | None = None) -> int:
             self.add_folder_btn.Bind(wx.EVT_BUTTON, lambda e: self._choose_folder())
             self.clear_btn.Bind(wx.EVT_BUTTON, lambda e: self._clear_files())
             self.edit_btn.Bind(wx.EVT_BUTTON, lambda e: self._edit_selected_text())
+            self.output_ctrl.Bind(wx.EVT_TEXT, self._on_output_changed)
             self.file_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: self._on_file_selected())
             self.file_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, lambda e: self._on_file_selected())
             self.file_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda e: self._edit_selected_text())
@@ -1478,7 +1481,14 @@ def main(argv: list[str] | None = None) -> int:
         def _apply_idle_state(self) -> None:
             self.convert_btn.Enable(bool(self.inputs) and not self.busy)
             self.cancel_btn.Enable(self.busy)
-            self.open_folder_btn.Enable(self._out_dir.is_dir() and not self.busy)
+            out_text = self.output_ctrl.GetValue().strip()
+            open_folder_ready = False
+            if out_text:
+                try:
+                    open_folder_ready = Path(out_text).expanduser().is_dir()
+                except (OSError, ValueError):
+                    open_folder_ready = False
+            self.open_folder_btn.Enable(open_folder_ready and not self.busy)
             selected = self.file_list.GetFirstSelected()
             self.edit_btn.Enable(
                 not self.busy and selected >= 0 and selected < len(self.inputs)
@@ -1499,6 +1509,16 @@ def main(argv: list[str] | None = None) -> int:
             self.all_separators_check.Enable(
                 not self.busy and self.separators_check.GetValue()
             )
+            menu_bar = self.GetMenuBar()
+            if menu_bar is not None:
+                for menu_id in (
+                    self.id_add_files,
+                    self.id_add_folder,
+                    self.id_transcode,
+                ):
+                    item = menu_bar.FindItemById(menu_id)
+                    if item is not None:
+                        item.Enable(not self.busy)
 
         def _on_file_selected(self) -> None:
             self.edit_btn.Enable(
@@ -1609,6 +1629,7 @@ def main(argv: list[str] | None = None) -> int:
                 accepted: list[Path] = []
                 for candidate in candidates:
                     if candidate in self.inputs:
+                        skipped += 1
                         continue
                     if candidate.suffix.lower() not in SUPPORTED_EXTENSIONS:
                         try:
@@ -1650,6 +1671,8 @@ def main(argv: list[str] | None = None) -> int:
             if added and self.file_list.GetFirstSelected() < 0:
                 self.file_list.Select(0)
             self._apply_idle_state()
+            if added:
+                self.file_list.SetFocus()
 
         def _clear_files(self) -> None:
             if self.busy:
@@ -1714,6 +1737,17 @@ def main(argv: list[str] | None = None) -> int:
             self.all_separators_check.Enable(
                 not self.busy and self.separators_check.GetValue()
             )
+
+        def _on_output_changed(self, event) -> None:
+            text = self.output_ctrl.GetValue().strip()
+            if text:
+                try:
+                    self._out_dir = Path(text).expanduser()
+                except (OSError, ValueError):
+                    pass
+            self._apply_idle_state()
+            if event is not None:
+                event.Skip()
 
         def _on_resize(self, event) -> None:
             if event is not None:
@@ -1800,8 +1834,18 @@ def main(argv: list[str] | None = None) -> int:
                     self,
                 )
                 return
+            output_text = self.output_ctrl.GetValue().strip()
+            if not output_text:
+                wx.MessageBox(
+                    "Укажите папку результата: поле «Папка результата» пустое.",
+                    "Папка результата",
+                    wx.OK | wx.ICON_INFORMATION,
+                    self,
+                )
+                self.output_ctrl.SetFocus()
+                return
             try:
-                self._out_dir = Path(self.output_ctrl.GetValue().strip()).expanduser().resolve()
+                self._out_dir = Path(output_text).expanduser().resolve()
                 self._out_dir.mkdir(parents=True, exist_ok=True)
             except Exception as exc:
                 wx.MessageBox(
@@ -1983,7 +2027,11 @@ def main(argv: list[str] | None = None) -> int:
                 self.gauge.SetValue(self.gauge.GetRange())
             self._apply_idle_state()
             self._save_ui_settings()
-            if processed:
+            if self._closing:
+                self._closing = False
+                self.Destroy()
+                return
+            if processed or cancelled:
                 wx.MessageBox(
                     summary + "\n\nПодробности — в журнале сообщений.",
                     "Преобразование завершено" if not cancelled else "Обработка остановлена",
@@ -1996,6 +2044,10 @@ def main(argv: list[str] | None = None) -> int:
             self._log("НЕПРЕДВИДЕННАЯ ОШИБКА: " + message)
             self._set_status("Произошла непредвиденная ошибка.")
             self._apply_idle_state()
+            if self._closing:
+                self._closing = False
+                self.Destroy()
+                return
             wx.MessageBox(message, "Ошибка преобразования", wx.OK | wx.ICON_ERROR, self)
 
         def _cancel(self) -> None:
@@ -2008,6 +2060,8 @@ def main(argv: list[str] | None = None) -> int:
 
         def _on_close(self, event) -> None:
             if self.busy:
+                if self._closing:
+                    return
                 answer = wx.MessageBox(
                     "Идёт преобразование. Остановить его и закрыть программу?",
                     "Подтверждение выхода",
@@ -2016,7 +2070,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if answer != wx.YES:
                     return
+                self._closing = True
                 self.cancel_event.set()
+                self.cancel_btn.Disable()
+                self._set_status("Останавливаю преобразование перед закрытием…")
+                self._log("Запрошена остановка перед закрытием программы.")
+                return
             self._save_ui_settings()
             self.Destroy()
 
