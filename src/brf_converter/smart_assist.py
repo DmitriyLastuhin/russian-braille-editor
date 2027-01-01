@@ -387,36 +387,13 @@ _DIGIT_RE = re.compile(r"\d")
 _PROTECTED_WORDS = {"не", "ни", "же", "ли", "бы", "разве", "неужели"}
 
 
-def _without_extra_protected_words(original: str, candidate: str) -> str:
-    """Убрать из ответа модели добавленные ею отрицания и частицы.
-
-    Полезные исправления остаются. Например, «глухне смогли» → модель
-    «глухие не смогли» превращается в «глухие смогли».
-    """
-
-    old_counts = Counter(w.casefold() for w in _WORD_RE.findall(original))
-    for word in _PROTECTED_WORDS:
-        matches = [
-            m for m in _WORD_RE.finditer(candidate) if m.group(0).casefold() == word
-        ]
-        extra = len(matches) - old_counts[word]
-        for match in reversed(matches[-extra:] if extra > 0 else []):
-            start, end = match.span()
-            left, right = candidate[:start], candidate[end:]
-            if right.startswith(" "):
-                right = right[1:]
-            elif left.endswith(" "):
-                left = left[:-1]
-            candidate = left + right
-    return candidate
-
-
 def sanitize_model_candidate(original: str, candidate: str) -> str | None:
     """Отсечь явно опасный ответ модели для автоматического применения.
 
     Для всего текста принимаем разумную языковую правку ИИ (включая имена и
-    ссылки), но не допускаем появления новых отрицаний/частиц, исчезновения
-    или подмены чисел и слишком большой переделки абзаца.
+    ссылки), но не допускаем изменения числа отрицаний/частиц, исчезновения
+    или подмены самостоятельных чисел и слишком большой переделки абзаца.
+    Ничего не «додумываем» удалением слов: опасную правку отклоняем целиком.
     """
 
     if not candidate or not candidate.strip():
@@ -426,16 +403,20 @@ def sanitize_model_candidate(original: str, candidate: str) -> str | None:
         return None
     if "\n\n" in candidate or "\r" in candidate:
         return None
-    # Числа и даты должны остаться теми же (кроме исправления пробелов вокруг).
-    if Counter(re.findall(r"\d+", original)) != Counter(re.findall(r"\d+", candidate)):
+    # Самостоятельные числа и даты должны остаться прежними. Цифры внутри
+    # буквенного слова могут быть OCR-ошибкой («Ур111У» → «УрГПУ», «ПР11САДА»
+    # → «ПРИСАДА»), поэтому их не блокируем.
+    number_re = re.compile(r"(?<![A-Za-zА-Яа-яЁё\d])\d+(?![A-Za-zА-Яа-яЁё\d])")
+    if Counter(number_re.findall(original)) != Counter(number_re.findall(candidate)):
         return None
-    cleaned = _without_extra_protected_words(original, candidate)
     old_counts = Counter(w.casefold() for w in _WORD_RE.findall(original))
-    new_counts = Counter(w.casefold() for w in _WORD_RE.findall(cleaned))
+    new_counts = Counter(w.casefold() for w in _WORD_RE.findall(candidate))
+    # Нельзя ни добавлять отрицание, ни удалять его: модель уже путала
+    # «невидящих» → «не видящих» → «видящих», полностью меняя смысл.
     for word in _PROTECTED_WORDS:
-        if new_counts[word] > old_counts[word]:
+        if new_counts[word] != old_counts[word]:
             return None
-    return cleaned
+    return candidate
 
 
 def model_candidate_acceptable(original: str, candidate: str) -> bool:
@@ -516,12 +497,94 @@ def safe_correct_block(
 SMART_SYSTEM_PROMPT = """Ты корректор русского текста, распознанного OCR. Исправляй только явные ошибки распознавания букв внутри слов (например, «глухне» → «глухие», «окормленпп» → «окормлении»), повторяющиеся буквы и лишние пробелы внутри слов. НИКОГДА не добавляй и не удаляй слова, частицы («не», «и», «же» и т. п.), не переставляй слова, не переписывай стиль. Если для осмысленного исправления требуется вставить или удалить целое слово — оставь этот фрагмент без изменений. Сохраняй имена собственные, фамилии, церковные имена, аббревиатуры, числа, номера страниц и ссылки; сомнительные написания оставляй без изменений. Сохраняй написание е/ё как в исходнике: не заменяй «е» на «ё» и обратно. Не меняй знаки препинания, скобки и регистр первой буквы: это делает другая проверка. Исправляй только испорченные слова, а не нормализуй орфографию. Верни СТРОГО JSON {"text":"исправленный текст"} без пояснений."""
 
 
+@dataclass(frozen=True, slots=True)
+class ComputeDevice:
+    identifier: str
+    name: str
+    total_mib: int
+    free_mib: int
+
+    @property
+    def priority(self) -> int:
+        name = self.name.casefold()
+        if any(word in name for word in ("llvmpipe", "swiftshader", "basic render")):
+            return -1
+        if any(word in name for word in ("nvidia", "geforce", "quadro", "tesla", "rtx")):
+            return 100
+        if any(word in name for word in ("amd", "radeon", "firepro")):
+            return 90
+        if "intel" in name:
+            return 20
+        return 40
+
+
+@dataclass(frozen=True, slots=True)
+class ComputePlan:
+    device: str | None
+    name: str
+    gpu_layers: int
+    threads: int
+
+    @property
+    def description(self) -> str:
+        if self.device:
+            return (
+                f"видеокарта {self.name} ({self.device}), слоёв модели на GPU: "
+                f"{self.gpu_layers}, потоков процессора: {self.threads}"
+            )
+        return f"только процессор, потоков: {self.threads}; подходящая видеокарта не найдена"
+
+
+_DEVICE_LINE_RE = re.compile(
+    r"^\s*(\S+):\s+(.+?)\s+\((\d+)\s+MiB,\s+(\d+)\s+MiB free\)", re.MULTILINE
+)
+
+
+def parse_compute_devices(output: str) -> list[ComputeDevice]:
+    return [
+        ComputeDevice(match.group(1), match.group(2).strip(), int(match.group(3)), int(match.group(4)))
+        for match in _DEVICE_LINE_RE.finditer(output)
+    ]
+
+
+def choose_compute_plan(
+    devices: list[ComputeDevice], cpu_count: int | None = None
+) -> ComputePlan:
+    """Выбрать отдельную видеокарту, если она есть; иначе оставить быстрый CPU."""
+
+    cpus = max(1, int(cpu_count or os.cpu_count() or 4))
+    usable = [d for d in devices if d.priority > 0 and d.free_mib >= 512]
+    if usable:
+        best = max(usable, key=lambda d: (d.priority, d.free_mib))
+        # Не занимать все логические потоки: часть нужна интерфейсу и драйверу.
+        threads = max(4, min(12, cpus // 2))
+        return ComputePlan(best.identifier, best.name, 99, threads)
+    return ComputePlan(None, "CPU", 0, min(12, cpus))
+
+
+def probe_compute_plan() -> ComputePlan:
+    """Опросить llama.cpp о доступных ускорителях и выбрать самый быстрый."""
+
+    cpu = os.cpu_count() or 4
+    try:
+        result = subprocess.run(
+            [str(server_executable()), "--list-devices"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=8, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        output = (result.stdout or "") + "\n" + (result.stderr or "")
+        return choose_compute_plan(parse_compute_devices(output), cpu)
+    except Exception:
+        return choose_compute_plan([], cpu)
+
+
 class LocalSmartEngine:
     """Краткоживущий локальный сервер llama.cpp для одного сеанса коррекции."""
 
     def __init__(self) -> None:
         self.process: subprocess.Popen | None = None
         self.port: int | None = None
+        self.plan = choose_compute_plan([], os.cpu_count() or 4)
 
     def __enter__(self) -> "LocalSmartEngine":
         ready = model_ready_error()
@@ -531,6 +594,7 @@ class LocalSmartEngine:
             raise SmartAssistError(
                 "Файл модели имеет неверный размер. Удалите его и скачайте снова."
             )
+        self.plan = probe_compute_plan()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
@@ -538,8 +602,11 @@ class LocalSmartEngine:
         args = [
             str(server_executable()), "-m", str(model_path()),
             "--host", "127.0.0.1", "--port", str(self.port),
-            "-ngl", "99", "-c", "8192", "-t", "8", "--no-webui",
+            "-ngl", str(self.plan.gpu_layers), "-c", "8192",
+            "-t", str(self.plan.threads), "--parallel", "1", "--no-webui",
         ]
+        if self.plan.device:
+            args.extend(["--device", self.plan.device])
         try:
             self.process = subprocess.Popen(
                 args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

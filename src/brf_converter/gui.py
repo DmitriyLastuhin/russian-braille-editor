@@ -2724,6 +2724,11 @@ def main(argv: list[str] | None = None) -> int:
         def _preprocess_autofix(self, inputs, options, prepared, *, smart=False, engine=None):
             if smart:
                 with LocalSmartEngine() as local_engine:
+                    wx.CallAfter(
+                        self._log,
+                        "Вычисления умной модели: "
+                        + local_engine.plan.description + ".",
+                    )
                     return self._preprocess_autofix(
                         inputs, options, prepared, engine=local_engine
                     )

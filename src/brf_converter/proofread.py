@@ -22,7 +22,7 @@ class Issue:
 
 
 _REPEATED_WORD_RE = re.compile(
-    r"\b([А-Яа-яЁёA-Za-z]{2,})[ \t]+\1\b", re.IGNORECASE
+    r"\b([А-Яа-яЁёA-Za-z]+)[ \t]+\1\b", re.IGNORECASE
 )
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")

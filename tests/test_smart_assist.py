@@ -12,11 +12,13 @@ from brf_converter.smart_assist import (
     SMART_MODEL_SIZE,
     SmartAssistError,
     SmartDownloadCancelled,
+    choose_compute_plan,
     download_model,
     find_model_update,
     install_model_update,
     installed_model_info,
     model_candidate_acceptable,
+    parse_compute_devices,
     parse_latest_model_release,
     safe_correct_block,
     sanitize_model_candidate,
@@ -152,13 +154,19 @@ def test_safe_correct_rejects_changed_punctuation_or_proper_name():
     assert safe_correct_block(old, old.replace(".", "!"), checker)[0] == old
 
 
-def test_whole_text_sanitizer_removes_invented_particle_but_keeps_word_fix():
+def test_whole_text_sanitizer_rejects_changed_particles_and_keeps_safe_fix():
     old = "Многое из того, что глухне смогли сами узнать, нуждается в разъяснении."
     bad = "Многое из того, что глухие не смогли сами узнать, нуждается в разъяснении."
-    cleaned = sanitize_model_candidate(old, bad)
-    assert cleaned == "Многое из того, что глухие смогли сами узнать, нуждается в разъяснении."
-    assert model_candidate_acceptable(old, cleaned)
+    assert sanitize_model_candidate(old, bad) is None
+    good = "Многое из того, что глухие смогли сами узнать, нуждается в разъяснении."
+    assert model_candidate_acceptable(old, good)
+    # Раздельное «не видящих» вместо «невидящих» не должно удаляться:
+    # иначе смысл переворачивается на противоположный.
+    assert sanitize_model_candidate(
+        "школа для невидящих детей", "школа для не видящих детей"
+    ) is None
     assert sanitize_model_candidate(old, old.replace("разъяснении", "разъяснении 2")) is None
+    assert sanitize_model_candidate("Ур111У", "УрГПУ") == "УрГПУ"
 
 
 def test_latest_release_metadata_and_same_file_is_not_an_update():
@@ -218,3 +226,19 @@ def test_failed_update_verification_keeps_old_model_and_manifest(tmp_path):
     assert target.read_bytes() == b"old-model"
     assert installed_model_info(target) == old
     assert not (tmp_path / "model.gguf.update.gguf").exists()
+
+
+def test_compute_probe_prefers_discrete_nvidia_over_larger_integrated_intel():
+    devices = parse_compute_devices(
+        "Available devices:\n"
+        "  Vulkan0: Intel(R) RaptorLake-S Mobile Graphics Controller (16185 MiB, 15417 MiB free)\n"
+        "  Vulkan1: NVIDIA GeForce RTX 5070 Laptop GPU (7891 MiB, 7123 MiB free)\n"
+    )
+    assert [d.identifier for d in devices] == ["Vulkan0", "Vulkan1"]
+    plan = choose_compute_plan(devices, 24)
+    assert plan.device == "Vulkan1"
+    assert plan.gpu_layers == 99 and plan.threads == 12
+    assert "RTX 5070" in plan.description
+    assert choose_compute_plan([], 4).device is None
+    software = parse_compute_devices("Vulkan0: llvmpipe (32768 MiB, 30000 MiB free)")
+    assert choose_compute_plan(software, 8).device is None

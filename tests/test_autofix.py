@@ -220,3 +220,38 @@ def test_auto_fix_can_be_stopped_before_it_changes_anything(checker):
     assert report.cancelled is True
     assert fixed[0].text == "Это  превет."
     assert report.total_fixes == 0
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (" \tпривет  \n\t мир\u00a0 ", "привет мир"),
+        ("слово\u200bмир", "словомир"),
+        ("текст « цитата » и “другое ”.", "текст «цитата» и “другое”."),
+        ("слово,, слово;; ещё", "слово, слово; ещё"),
+        ("слово—слово", "слово — слово"),
+        ("слово —слово", "слово — слово"),
+        ("слово— слово", "слово — слово"),
+        ("—реплика", "— реплика"),
+        ("и и это в в доме", "и это в доме"),
+        ("очень очень очень важно", "очень важно"),
+        ("слово... конец", "слово... конец"),
+        ("Числа 2,3 и 4:5 — не ошибка.", "Числа 2,3 и 4:5 — не ошибка."),
+    ],
+)
+def test_fix_mechanical_normalizes_all_spaces_and_safe_typography(source, expected):
+    fixed, _ = fix_mechanical(source)
+    assert fixed == expected
+
+
+def test_auto_fix_removes_whitespace_only_and_control_only_blocks(checker):
+    blocks = [
+        Block("paragraph", " \t\u00a0"),
+        Block("paragraph", "\u200b \ufffd\x00"),
+        Block("paragraph", "Полезный текст."),
+        Block("paragraph", "\n\n"),
+    ]
+    fixed, report = auto_fix_blocks(blocks, checker)
+    assert [block.text for block in fixed] == ["Полезный текст."]
+    assert report.removed_empty_blocks == 3
+    assert report.mechanical_fixes >= 3

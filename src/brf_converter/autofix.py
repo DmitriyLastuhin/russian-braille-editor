@@ -42,6 +42,7 @@ class AutoFixReport:
     excluded_skipped: int = 0
     spelling_autofix_skipped: bool = False
     spelling_unknown_words: int = 0
+    removed_empty_blocks: int = 0
 
     @property
     def remaining_total(self) -> int:
@@ -53,18 +54,19 @@ class AutoFixReport:
 
 
 _REPEATED_WORD_RE = re.compile(
-    r"\b([А-Яа-яЁёA-Za-z]{2,})[ \t]+\1\b", re.IGNORECASE
+    r"\b([А-Яа-яЁёA-Za-z]+)[ \t]+\1\b", re.IGNORECASE
 )
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_MULTISPACE_RE = re.compile(r" {2,}")
+_SPACE_RUN_RE = re.compile(r"\s+")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u2060-\u2064\ufeff]")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+(?=[,.;:!?…])")
 _MISSING_SPACE_RE = re.compile(
     r"(?<=[А-Яа-яЁёA-Za-z0-9])[,;:!?](?=[А-Яа-яЁёA-Za-z0-9])"
 )
 _SPACE_AFTER_OPEN_RE = re.compile(r"([(\[{«„])[ \t]+")
-_SPACE_BEFORE_CLOSE_RE = re.compile(r"[ \t]+([)\]}»])")
+_SPACE_BEFORE_CLOSE_RE = re.compile(r"[ \t]+([)\]}»”])")
 _MISSING_SPACE_BEFORE_OPEN_RE = re.compile(r"(?<=[А-Яа-яЁё])([(\[{«])")
-_MISSING_SPACE_AFTER_CLOSE_RE = re.compile(r"([)\]}»])(?=[А-Яа-яЁё])")
+_MISSING_SPACE_AFTER_CLOSE_RE = re.compile(r"([)\]}»”])(?=[А-Яа-яЁё])")
 _STRAIGHT_QUOTES_RE = re.compile(r'(?<![\w])"([^"\n]+)"(?![\w])')
 _MIXED_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
 _SPACED_WORD_RE = re.compile(
@@ -78,22 +80,58 @@ _CYRILLIC_TO_LATIN = str.maketrans(
 )
 _DIGIT_LOWER_RE = re.compile(r"(?<=\d)(?=[а-яё])")
 _LOWER_WORD_RE = re.compile(r"[а-яё]+")
+_DOUBLE_LOW_PUNCT_RE = re.compile(r"([,;:])\1+")
+_EM_DASH_BEFORE_RE = re.compile(r"(?<=\S)—")
+_EM_DASH_AFTER_RE = re.compile(r"—(?=\S)")
+
+
+def _has_visible_content(text: str) -> bool:
+    """Остаётся ли в абзаце что-то кроме пробелов, мусора и невидимых знаков."""
+
+    text = _CONTROL_RE.sub("", text).replace("\ufffd", "")
+    text = _ZERO_WIDTH_RE.sub("", text)
+    return bool(text.strip())
 
 
 def fix_mechanical(text: str) -> tuple[str, int]:
     """Исправить однозначные механические замечания одной строки."""
 
     count = 0
+    line_ending = "\n" if text.endswith("\n") else ""
+    if line_ending:
+        text = text[:-1]
     text, n = _CONTROL_RE.subn("", text)
     count += n
     removed = text.count("\ufffd")
     text = text.replace("\ufffd", "")
     count += removed
-    text, n = _REPEATED_WORD_RE.subn(lambda match: match.group(1), text)
+    text, n = _ZERO_WIDTH_RE.subn("", text)
     count += n
-    text, n = _MULTISPACE_RE.subn(" ", text)
-    count += n
+    # Повтор может идти цепочкой («очень очень очень»), поэтому повторяем,
+    # пока соседние одинаковые слова не исчезнут.
+    while True:
+        text, n = _REPEATED_WORD_RE.subn(lambda match: match.group(1), text)
+        if not n:
+            break
+        count += n
+    # Внутри одного абзаца табуляция, неразрывные и прочие пробельные
+    # символы не несут смысла. Все серии пробелов заменяем одним обычным.
+    count += sum(
+        1 for match in _SPACE_RUN_RE.finditer(text) if match.group(0) != " "
+    )
+    text = _SPACE_RUN_RE.sub(" ", text)
+    stripped = text.strip()
+    if stripped != text:
+        text = stripped
+        if not line_ending:
+            count += 1
     text, n = _SPACE_BEFORE_PUNCT_RE.subn("", text)
+    count += n
+    text, n = _DOUBLE_LOW_PUNCT_RE.subn(r"\1", text)
+    count += n
+    text, n = _EM_DASH_BEFORE_RE.subn(" —", text)
+    count += n
+    text, n = _EM_DASH_AFTER_RE.subn("— ", text)
     count += n
 
     def straight_quotes(text: str) -> tuple[str, int]:
@@ -135,6 +173,8 @@ def fix_mechanical(text: str) -> tuple[str, int]:
     if added:
         parts.append(text[position:])
         text = "".join(parts)
+    if line_ending and not text.endswith("\n"):
+        text += line_ending
     return text, count + added
 
 
@@ -428,17 +468,24 @@ def auto_fix_blocks(
     сохраняются, а повторный запуск продолжит работу.
     """
 
-    working = [
-        Block(
-            kind=block.kind,
-            text=block.text,
-            level=block.level,
-            emphasis=list(block.emphasis),
-        )
-        for block in blocks
-    ]
-    originals = [block.text for block in blocks]
     report = AutoFixReport()
+    working: list[Block] = []
+    originals: list[str] = []
+    for block in blocks:
+        if not _has_visible_content(block.text):
+            report.removed_empty_blocks += 1
+            report.mechanical_fixes += 1
+            continue
+        # Копия нужна, чтобы не изменять входные блоки вызывающего кода.
+        working.append(
+            Block(
+                kind=block.kind,
+                text=block.text,
+                level=block.level,
+                emphasis=list(block.emphasis),
+            )
+        )
+        originals.append(block.text)
     excluded = {str(word).casefold() for word in (excluded_words or ()) if word}
 
     def cancelled() -> bool:
@@ -525,7 +572,7 @@ def auto_fix_blocks(
 
     report.changed_blocks = sum(
         1 for old, block in zip(originals, working) if old != block.text
-    )
+    ) + report.removed_empty_blocks
     technical = check_blocks(working, cancel_event=cancel_event)
     spelling = check_spelling(working, checker, cancel_event=cancel_event)
     if cancelled():
