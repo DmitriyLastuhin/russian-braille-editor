@@ -19,6 +19,21 @@ from .proofread import Issue, check_blocks, check_spelling
 from .spellcheck import SpellcheckError, get_russian_spellchecker
 
 
+def load_autofix_excluded_words() -> set[str]:
+    """Слова, которые пользователь запретил менять автопроверке."""
+
+    raw = load_settings().get("autofix_excluded_words", [])
+    if not isinstance(raw, list):
+        return set()
+    return {str(word).strip().casefold() for word in raw if str(word).strip()}
+
+
+def save_autofix_excluded_words(words: set[str]) -> None:
+    data = load_settings()
+    data["autofix_excluded_words"] = sorted(words)
+    save_settings(data)
+
+
 def _make_wildcard() -> str:
     groups = [
         ("Все поддерживаемые документы", [
@@ -73,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
             path: Path,
             blocks: list[Block],
             warnings: list[str] | None = None,
+            autorun: bool = True,
         ) -> None:
             super().__init__(
                 parent,
@@ -104,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
             self._autofix_running = False
             self._check_cancel = threading.Event()
             self._check_generation = 0
+            self._autorun = bool(autorun)
+            self._autofix_history: list[list[Block]] = []
+            self._last_replacements: list[tuple[str, str]] = []
+            self._excluded_words = load_autofix_excluded_words()
 
             root = wx.BoxSizer(wx.VERTICAL)
             hint = wx.StaticText(
@@ -112,15 +132,18 @@ def main(argv: list[str] | None = None) -> int:
                     "Выберите абзац в списке и измените его текст справа. "
                     "Изменения сохраняются в этом окне сразу. Тип абзаца — "
                     "обычный, заголовок или список — не меняется. При изменении "
-                    "абзаца пометки курсива и жирного сбрасываются.\n"
+                    "абзаца вручную пометки курсива и жирного сбрасываются; "
+                    "автопроверка переносит их на исправленный текст.\n"
                     "«Проверить ошибки» только показывает замечания и подсказки. "
                     "Она ничего не исправляет и не изменяет текст. После любой "
                     "правки запустите проверку заново.\n"
                     "«Исправить автоматически» исправит однозначные механические "
                     "ошибки и уверенно распознанные опечатки; спорные слова "
                     "останутся в списке замечаний. При открытии редактора "
-                    "автопроверка запускается сама; после ручной правки "
-                    "нажмите кнопку ещё раз.\n"
+                    "автопроверка запускается сама, если она не отключена "
+                    "в основном окне; после ручной правки нажмите кнопку ещё раз. "
+                    "Автопроверка не заменяет слова по словарю, если в тексте "
+                    "больше 200 незнакомых слов: это похоже на сленг или имена.\n"
                     "«Применить правки и закрыть» запоминает изменённый текст для "
                     "следующего преобразования; исходный файл не изменяется. "
                     "«Отмена» отбрасывает все правки этого окна."
@@ -128,6 +151,19 @@ def main(argv: list[str] | None = None) -> int:
             )
             hint.Wrap(940)
             root.Add(hint, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+            self.warnings_btn = None
+            if self.source_warnings:
+                self.warnings_btn = wx.Button(
+                    self,
+                    label=(
+                        f"&Предупреждения при чтении исходника "
+                        f"({len(self.source_warnings)})…"
+                    ),
+                )
+                self.warnings_btn.SetMinSize((420, 32))
+                root.Add(
+                    self.warnings_btn, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12
+                )
 
             split = wx.BoxSizer(wx.HORIZONTAL)
             left = wx.BoxSizer(wx.VERTICAL)
@@ -210,6 +246,39 @@ def main(argv: list[str] | None = None) -> int:
             check_row.Add(self.suggest_btn, 0, wx.LEFT, 8)
             root.Add(check_row, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
+            autofix_actions = wx.BoxSizer(wx.HORIZONTAL)
+            self.undo_autofix_btn = wx.Button(
+                self, label="&Вернуть до автопроверки"
+            )
+            self.undo_autofix_btn.SetMinSize((250, 32))
+            self.undo_autofix_btn.Disable()
+            autofix_actions.Add(self.undo_autofix_btn, 0)
+            self.replacements_btn = wx.Button(
+                self, label="&Показать автозамены…"
+            )
+            self.replacements_btn.SetMinSize((220, 32))
+            self.replacements_btn.Disable()
+            autofix_actions.Add(self.replacements_btn, 0, wx.LEFT, 8)
+            root.Add(autofix_actions, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
+            exclusion_row = wx.BoxSizer(wx.HORIZONTAL)
+            self.exclude_word_btn = wx.Button(
+                self, label="&Не автозаменять это слово"
+            )
+            self.exclude_word_btn.SetMinSize((300, 32))
+            self.exclude_word_btn.Disable()
+            exclusion_row.Add(self.exclude_word_btn, 0)
+            self.clear_excluded_btn = wx.Button(
+                self, label="Сбросить &исключения"
+            )
+            self.clear_excluded_btn.SetMinSize((190, 32))
+            exclusion_row.Add(self.clear_excluded_btn, 0, wx.LEFT, 8)
+            self.excluded_label = wx.StaticText(self, label="")
+            exclusion_row.Add(
+                self.excluded_label, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8
+            )
+            root.Add(exclusion_row, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
+
             self.issues_label = wx.StaticText(
                 self,
                 label=(
@@ -252,6 +321,22 @@ def main(argv: list[str] | None = None) -> int:
             self.check_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_checks())
             self.autofix_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_autofix())
             self.suggest_btn.Bind(wx.EVT_BUTTON, lambda e: self._suggest_for_issue())
+            self.undo_autofix_btn.Bind(
+                wx.EVT_BUTTON, lambda e: self._undo_autofix()
+            )
+            self.replacements_btn.Bind(
+                wx.EVT_BUTTON, lambda e: self._show_replacements()
+            )
+            self.exclude_word_btn.Bind(
+                wx.EVT_BUTTON, lambda e: self._exclude_selected_word()
+            )
+            self.clear_excluded_btn.Bind(
+                wx.EVT_BUTTON, lambda e: self._clear_excluded_words()
+            )
+            if self.warnings_btn is not None:
+                self.warnings_btn.Bind(
+                    wx.EVT_BUTTON, lambda e: self._show_source_warnings()
+                )
             self.issues_list.Bind(wx.EVT_LISTBOX, self._on_issue_selected)
             self.save_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_OK))
             self.cancel_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CANCEL))
@@ -263,7 +348,9 @@ def main(argv: list[str] | None = None) -> int:
                 self._show_block(0)
             self.Centre()
             self.block_list.SetFocus()
-            wx.CallAfter(self._run_autofix)
+            self._update_action_states()
+            if self._autorun:
+                wx.CallAfter(self._run_autofix)
 
         def _kind_label(self, block: Block) -> str:
             label = self.KIND_LABELS.get(block.kind, "абзац")
@@ -324,6 +411,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 self._set_list_item(self._current)
                 self.changed_any = True
+                self._autofix_history.clear()
+                self._last_replacements = []
+                self._selected_issue = None
                 if self._checked_once or self._check_running:
                     self._issues = []
                     self._selected_issue = None
@@ -333,6 +423,7 @@ def main(argv: list[str] | None = None) -> int:
                     self._checked_once = False
                     self.issues_label.SetLabel(self.STALE_CHECK)
                 self.message_label.SetLabel("")
+                self._update_action_states()
             event.Skip()
 
         def _require_query(self) -> str | None:
@@ -428,6 +519,9 @@ def main(argv: list[str] | None = None) -> int:
                 return
             self.changed_any = True
             self._revision += 1
+            self._autofix_history.clear()
+            self._last_replacements = []
+            self._selected_issue = None
             if self._check_running:
                 self._check_cancel.set()
             if current >= 0:
@@ -442,9 +536,188 @@ def main(argv: list[str] | None = None) -> int:
             self.message_label.SetLabel(
                 f"Заменено вхождений: {total}; изменено абзацев: {affected}."
             )
+            self._update_action_states()
 
         def _set_list_item(self, index: int) -> None:
             self.block_list.SetString(index, self._label_for(index))
+
+        def _update_action_states(self) -> None:
+            idle = not self._check_running
+            self.autofix_btn.Enable(idle)
+            self.suggest_btn.Enable(idle)
+            self.undo_autofix_btn.Enable(idle and bool(self._autofix_history))
+            self.replacements_btn.Enable(idle and bool(self._last_replacements))
+            word_issue = (
+                self._selected_issue is not None
+                and bool(self._selected_issue.word)
+            )
+            self.exclude_word_btn.Enable(idle and word_issue)
+            self.clear_excluded_btn.Enable(idle and bool(self._excluded_words))
+            count = len(self._excluded_words)
+            if count:
+                self.excluded_label.SetLabel(
+                    f"Слов в исключениях: {count}."
+                )
+            else:
+                self.excluded_label.SetLabel("Исключённых слов нет.")
+
+        def _show_source_warnings(self) -> None:
+            if not self.source_warnings:
+                wx.MessageBox(
+                    "Предупреждений при чтении исходника не было.",
+                    "Предупреждения при чтении исходника",
+                    wx.OK | wx.ICON_INFORMATION,
+                    self,
+                )
+                return
+            lines = [
+                f"{index}. {warning}"
+                for index, warning in enumerate(self.source_warnings, 1)
+            ]
+            wx.MessageBox(
+                "Предупреждения при чтении исходного файла:\n\n"
+                + "\n".join(lines),
+                "Предупреждения при чтении исходника",
+                wx.OK | wx.ICON_WARNING,
+                self,
+            )
+
+        def _undo_autofix(self) -> None:
+            if self._check_running or not self._autofix_history:
+                return
+            snapshot = self._autofix_history.pop()
+            self.blocks = [
+                Block(
+                    kind=block.kind,
+                    text=block.text,
+                    level=block.level,
+                    emphasis=list(block.emphasis),
+                )
+                for block in snapshot
+            ]
+            if self._current < 0 or self._current >= len(self.blocks):
+                self._current = 0 if self.blocks else -1
+            self._revision += 1
+            self.changed_any = True
+            for index in range(len(self.blocks)):
+                self._set_list_item(index)
+            if self._current >= 0:
+                self._show_block(self._current)
+            self._issues = []
+            self._selected_issue = None
+            self._checked_once = False
+            self._last_replacements = []
+            self._filling_issues = True
+            try:
+                self.issues_list.Clear()
+                self.issues_list.SetSelection(-1)
+            finally:
+                self._filling_issues = False
+            self.issues_label.SetLabel(
+                "Текст возвращён к состоянию до последней автопроверки. "
+                "Проверка устарела: нажмите «Проверить ошибки» или "
+                "«Исправить автоматически»."
+            )
+            self.message_label.SetLabel("Автопроверка отменена.")
+            self._update_action_states()
+
+        def _show_replacements(self) -> None:
+            if not self._last_replacements:
+                self.message_label.SetLabel("Словарных автозамен пока не было.")
+                return
+            lines = [
+                f"{index}. «{old}» → «{new}»"
+                for index, (old, new) in enumerate(self._last_replacements, 1)
+            ]
+            dialog = wx.Dialog(
+                self,
+                title="Автоматические замены слов",
+                size=(640, 440),
+                style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+            )
+            body = wx.BoxSizer(wx.VERTICAL)
+            label = wx.StaticText(
+                dialog,
+                label=(
+                    f"Словарных автозамен: {len(lines)}. "
+                    "Было → стало:"
+                ),
+            )
+            body.Add(label, 0, wx.ALL, 10)
+            text = wx.TextCtrl(
+                dialog,
+                value="\n".join(lines),
+                style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_DONTWRAP,
+                name="Список автоматических замен слов",
+            )
+            text.SetMinSize((580, 280))
+            body.Add(text, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
+            close_btn = wx.Button(dialog, wx.ID_OK, "Закрыть")
+            body.Add(close_btn, 0, wx.ALIGN_RIGHT | wx.ALL, 10)
+            dialog.SetSizer(body)
+            close_btn.Bind(wx.EVT_BUTTON, lambda e: dialog.EndModal(wx.ID_OK))
+            dialog.Centre()
+            text.SetFocus()
+            dialog.ShowModal()
+            dialog.Destroy()
+
+        def _exclude_selected_word(self) -> None:
+            issue = self._selected_issue
+            if issue is None or not issue.word:
+                self.message_label.SetLabel(
+                    "Выберите в списке замечание о слове, которого нет в словаре."
+                )
+                return
+            word = issue.word
+            key = word.casefold()
+            if key in self._excluded_words:
+                self.message_label.SetLabel(
+                    f"Слово «{word}» уже исключено из автозамены."
+                )
+                return
+            self._excluded_words.add(key)
+            try:
+                save_autofix_excluded_words(self._excluded_words)
+                note = "Слово сохранено в исключениях."
+            except OSError as exc:
+                note = (
+                    "Не удалось сохранить исключение в настройки; "
+                    f"оно действует до конца работы программы: {exc}"
+                )
+            self.message_label.SetLabel(
+                f"Слово «{word}» больше не будет автоматически заменяться. "
+                + note
+            )
+            self._update_action_states()
+
+        def _clear_excluded_words(self) -> None:
+            if not self._excluded_words:
+                return
+            answer = wx.MessageBox(
+                f"Сбросить все исключения из автозамены? "
+                f"Их {len(self._excluded_words)}. После этого автопроверка "
+                "снова сможет заменять эти слова.",
+                "Исключения из автозамены",
+                wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION,
+                self,
+            )
+            if answer != wx.YES:
+                return
+            old_words = set(self._excluded_words)
+            self._excluded_words.clear()
+            try:
+                save_autofix_excluded_words(self._excluded_words)
+            except OSError as exc:
+                self._excluded_words = old_words
+                wx.MessageBox(
+                    f"Не удалось сохранить настройки: {exc}",
+                    "Исключения из автозамены",
+                    wx.OK | wx.ICON_ERROR,
+                    self,
+                )
+                return
+            self.message_label.SetLabel("Исключения из автозамены сброшены.")
+            self._update_action_states()
 
         def _run_checks(self) -> None:
             if self._check_running:
@@ -472,6 +745,7 @@ def main(argv: list[str] | None = None) -> int:
             self.suggest_btn.Disable()
             self.autofix_btn.Disable()
             self._autofix_running = False
+            self._update_action_states()
             threading.Thread(
                 target=self._check_worker,
                 args=(generation, revision, blocks, self._check_cancel),
@@ -505,20 +779,32 @@ def main(argv: list[str] | None = None) -> int:
             self.check_btn.Enable(True)
             self.autofix_btn.Disable()
             self.suggest_btn.Disable()
+            self._update_action_states()
             threading.Thread(
                 target=self._autofix_worker,
-                args=(generation, revision, blocks, self._check_cancel),
+                args=(
+                    generation,
+                    revision,
+                    blocks,
+                    self._check_cancel,
+                    set(self._excluded_words),
+                ),
                 daemon=True,
             ).start()
 
-        def _autofix_worker(self, generation, revision, blocks, cancel_event) -> None:
+        def _autofix_worker(
+            self, generation, revision, blocks, cancel_event, excluded_words
+        ) -> None:
             new_blocks = None
             report = None
             error = None
             try:
                 checker = get_russian_spellchecker()
                 new_blocks, report = auto_fix_blocks(
-                    blocks, checker, cancel_event=cancel_event
+                    blocks,
+                    checker,
+                    cancel_event=cancel_event,
+                    excluded_words=excluded_words,
                 )
             except Exception as exc:
                 error = str(exc)
@@ -530,22 +816,29 @@ def main(argv: list[str] | None = None) -> int:
                 report,
                 error,
                 cancel_event.is_set(),
+                blocks,
             )
 
         def _finish_autofix(
-            self, generation, revision, new_blocks, report, error, cancelled
+            self,
+            generation,
+            revision,
+            new_blocks,
+            report,
+            error,
+            cancelled,
+            previous_blocks,
         ) -> None:
             if generation != self._check_generation:
                 return
             self._check_running = False
             self._autofix_running = False
             self.check_btn.SetLabel("&Проверить ошибки")
-            self.autofix_btn.Enable(True)
-            self.suggest_btn.Enable(True)
             if error:
                 self.issues_label.SetLabel(
                     f"Не удалось выполнить автоматическую проверку: {error}"
                 )
+                self._update_action_states()
                 wx.MessageBox(
                     self.issues_label.GetLabel(),
                     "Автоматическая проверка",
@@ -558,9 +851,12 @@ def main(argv: list[str] | None = None) -> int:
                     "Автоматическая проверка остановлена: текст изменён. "
                     "Нажмите «Проверить ошибки» ещё раз."
                 )
+                self._update_action_states()
                 return
 
             if report.total_fixes:
+                self._autofix_history.append(previous_blocks)
+                self._last_replacements = list(report.replacements)
                 self.blocks = new_blocks
                 self._revision += 1
                 self.changed_any = True
@@ -603,6 +899,30 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 summary = "Автоматически исправлять нечего: замечаний не найдено."
+            notes: list[str] = []
+            if report.spelling_autofix_skipped:
+                notes.append(
+                    "Словарные автозамены не применялись: в тексте "
+                    f"{report.spelling_unknown_words} незнакомых слов, "
+                    "больше безопасного порога 200. Это могут быть имена, "
+                    "сленг или обрывки слов; проверьте их вручную."
+                )
+            if report.suggestion_limit_reached:
+                notes.append(
+                    "Подбор словарных замен остановлен по лимиту времени; "
+                    "нажмите «Исправить автоматически» ещё раз, чтобы продолжить."
+                )
+            if report.excluded_skipped:
+                notes.append(
+                    f"Пропущено слов из ваших исключений: {report.excluded_skipped}."
+                )
+            if report.replacements:
+                notes.append(
+                    f"Показать список замен: кнопка «Показать автозамены» "
+                    f"({len(report.replacements)})."
+                )
+            if notes:
+                summary += "\n\n" + " ".join(notes)
             self.issues_label.SetLabel(summary)
             wx.MessageBox(
                 summary,
@@ -610,6 +930,7 @@ def main(argv: list[str] | None = None) -> int:
                 wx.OK | (wx.ICON_WARNING if report.remaining_total else wx.ICON_INFORMATION),
                 self,
             )
+            self._update_action_states()
             if self._issues:
                 self.issues_list.SetFocus()
 
@@ -688,6 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
             self.check_btn.SetLabel("&Проверить ошибки")
             self.suggest_btn.Enable(True)
             self.autofix_btn.Enable(True)
+            self._update_action_states()
             if cancelled:
                 if revision == self._revision:
                     self.issues_label.SetLabel("Проверка остановлена.")
@@ -753,6 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
             self._selected_issue = issue
             self._select_block(issue.block_index)
             self.message_label.SetLabel(issue.message)
+            self._update_action_states()
             if issue.start is not None:
                 text = self.text_ctrl.GetValue()
                 start = max(0, min(issue.start, len(text)))
@@ -961,6 +1284,16 @@ def main(argv: list[str] | None = None) -> int:
                 params_parent, label="&Разрешить перезапись готовых файлов"
             )
             self.overwrite_check.SetValue(False)
+            self.autofix_before_convert_check = wx.CheckBox(
+                params_parent,
+                label="Проверять и исправлять текст перед преобразованием",
+            )
+            self.autofix_before_convert_check.SetValue(True)
+            self.autofix_autorun_check = wx.CheckBox(
+                params_parent,
+                label="Запускать проверку при открытии редактора автоматически",
+            )
+            self.autofix_autorun_check.SetValue(True)
             for check in (
                 self.separators_check,
                 self.all_separators_check,
@@ -973,6 +1306,8 @@ def main(argv: list[str] | None = None) -> int:
                 self.clean_text_check,
                 self.emotion_text_check,
                 self.overwrite_check,
+                self.autofix_before_convert_check,
+                self.autofix_autorun_check,
             ):
                 params_box.Add(check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
             root.Add(params_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
@@ -1037,6 +1372,8 @@ def main(argv: list[str] | None = None) -> int:
                 ("output_clean_text", self.clean_text_check),
                 ("output_emotion_text", self.emotion_text_check),
                 ("overwrite", self.overwrite_check),
+                ("autofix_before_convert", self.autofix_before_convert_check),
+                ("autofix_autorun", self.autofix_autorun_check),
             ):
                 if key in data:
                     widget.SetValue(bool(data[key]))
@@ -1051,7 +1388,8 @@ def main(argv: list[str] | None = None) -> int:
                     pass
 
         def _save_ui_settings(self) -> None:
-            data = {
+            data = load_settings()
+            data.update({
                 "width": self.width_spin.GetValue(),
                 "indent": self.indent_spin.GetValue(),
                 "lines_per_page": self.page_lines_spin.GetValue(),
@@ -1067,8 +1405,10 @@ def main(argv: list[str] | None = None) -> int:
                 "output_clean_text": self.clean_text_check.GetValue(),
                 "output_emotion_text": self.emotion_text_check.GetValue(),
                 "overwrite": self.overwrite_check.GetValue(),
+                "autofix_before_convert": self.autofix_before_convert_check.GetValue(),
+                "autofix_autorun": self.autofix_autorun_check.GetValue(),
                 "output_dir": self.output_ctrl.GetValue().strip(),
-            }
+            })
             try:
                 save_settings(data)
             except OSError:
@@ -1152,6 +1492,8 @@ def main(argv: list[str] | None = None) -> int:
                 self.page_numbers_check, self.page_lines_spin, self.clean_text_check,
                 self.emotion_text_check,
                 self.overwrite_check,
+                self.autofix_before_convert_check,
+                self.autofix_autorun_check,
             ):
                 widget.Enable(not self.busy)
             self.all_separators_check.Enable(
@@ -1203,7 +1545,13 @@ def main(argv: list[str] | None = None) -> int:
                     self,
                 )
                 return
-            dialog = BlockEditorDialog(self, path, blocks, warnings)
+            dialog = BlockEditorDialog(
+                self,
+                path,
+                blocks,
+                warnings,
+                autorun=self.autofix_autorun_check.GetValue(),
+            )
             result = dialog.ShowModal()
             if result == wx.ID_OK:
                 new_blocks = dialog.get_blocks()
@@ -1481,16 +1829,91 @@ def main(argv: list[str] | None = None) -> int:
             inputs = list(self.inputs)
             prepared = dict(self.edited_documents)
             relative_dirs = dict(self.output_subdirs)
+            auto_fix_before_convert = self.autofix_before_convert_check.GetValue()
             threading.Thread(
                 target=self._worker,
-                args=(inputs, self._out_dir, options, prepared, relative_dirs),
+                args=(
+                    inputs,
+                    self._out_dir,
+                    options,
+                    prepared,
+                    relative_dirs,
+                    auto_fix_before_convert,
+                ),
                 daemon=True,
             ).start()
 
+        def _preprocess_autofix(self, inputs, options, prepared):
+            try:
+                checker = get_russian_spellchecker()
+            except SpellcheckError as exc:
+                wx.CallAfter(
+                    self._log,
+                    f"Автопроверка перед преобразованием недоступна: {exc}",
+                )
+                return prepared
+            excluded_words = load_autofix_excluded_words()
+            for index, path in enumerate(inputs, 1):
+                if self.cancel_event.is_set():
+                    break
+                if path in prepared:
+                    # Пользователь уже правил этот файл в редакторе; его
+                    # решения (в том числе отмена автозамен) не перезаписываем.
+                    continue
+                wx.CallAfter(
+                    self._set_status,
+                    f"Автопроверка перед преобразованием: {index} из "
+                    f"{len(inputs)} — {path.name}…",
+                )
+                try:
+                    blocks, warnings = prepare_blocks(path, options)
+                except ConversionError:
+                    # Ошибку чтения покажет обычный конвейер преобразования.
+                    continue
+                fixed, report = auto_fix_blocks(
+                    blocks,
+                    checker,
+                    cancel_event=self.cancel_event,
+                    excluded_words=excluded_words,
+                )
+                if report.cancelled:
+                    break
+                prepared[path] = (fixed, warnings)
+                text = (
+                    f"Автопроверка {path.name}: исправлено "
+                    f"{report.total_fixes} (механических: "
+                    f"{report.mechanical_fixes}, по словарю: "
+                    f"{report.spelling_fixes}); осталось замечаний: "
+                    f"{report.remaining_total}, по словарю: "
+                    f"{report.remaining_spelling}."
+                )
+                if report.spelling_autofix_skipped:
+                    text += (
+                        f" Словарные автозамены не применялись: "
+                        f"{report.spelling_unknown_words} незнакомых слов — "
+                        "больше безопасного порога 200."
+                    )
+                elif report.suggestion_limit_reached:
+                    text += (
+                        " Подбор словарных замен остановлен по лимиту времени."
+                    )
+                wx.CallAfter(self._log, text)
+            return prepared
+
         def _worker(
-            self, inputs, out_dir, options, prepared=None, relative_dirs=None
+            self,
+            inputs,
+            out_dir,
+            options,
+            prepared=None,
+            relative_dirs=None,
+            auto_fix_before_convert=False,
         ) -> None:
             try:
+                if auto_fix_before_convert:
+                    prepared = self._preprocess_autofix(
+                        inputs, options, dict(prepared or {})
+                    )
                 results = convert_many(
                     inputs,
                     out_dir,

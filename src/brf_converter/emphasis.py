@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from difflib import SequenceMatcher
+
 
 _OPEN = {"italic": "\ue000", "bold": "\ue001"}
 _CLOSE = {"italic": "\ue002", "bold": "\ue003"}
@@ -67,6 +69,67 @@ def parse_marked(marked: str) -> tuple[str, list[tuple[int, int, str]]]:
                 spans.append((start, len(out), style))
     spans.sort()
     return "".join(out), spans
+
+
+def remap_spans(
+    old_text: str,
+    new_text: str,
+    spans: list[tuple[int, int, str]] | tuple[tuple[int, int, str], ...],
+) -> list[tuple[int, int, str]]:
+    """Перенести пометки курсива и жирного на изменённый текст.
+
+    Границы абзаца сопоставляются по символьному выравниванию старых и новых
+    строк.  Пробелы по краям пометки отбрасываются, а пометки, которые после
+    исправления исчезли, пропускаются.
+    """
+
+    if not spans:
+        return []
+    if old_text == new_text:
+        return list(spans)
+
+    matcher = SequenceMatcher(None, old_text, new_text, autojunk=False)
+    mapping: list[int | None] = [None] * (len(old_text) + 1)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for offset in range(i2 - i1 + 1):
+                mapping[i1 + offset] = j1 + offset
+        elif tag == "replace":
+            old_length = i2 - i1
+            new_length = j2 - j1
+            for offset in range(old_length + 1):
+                if old_length:
+                    mapping[i1 + offset] = j1 + round(offset * new_length / old_length)
+                else:
+                    mapping[i1 + offset] = j1
+        elif tag == "delete":
+            for position in range(i1, i2 + 1):
+                mapping[position] = j1
+        elif tag == "insert" and mapping[i1] is None:
+            mapping[i1] = j1
+
+    mapping[0] = mapping[0] if mapping[0] is not None else 0
+    mapping[-1] = mapping[-1] if mapping[-1] is not None else len(new_text)
+
+    result: list[tuple[int, int, str]] = []
+    last_end = 0
+    for start, end, style in sorted(spans):
+        if start < 0 or end > len(old_text) or end <= start:
+            continue
+        new_start = mapping[start] if mapping[start] is not None else 0
+        new_end = mapping[end] if mapping[end] is not None else len(new_text)
+        new_start = max(0, min(new_start, len(new_text)))
+        new_end = max(0, min(new_end, len(new_text)))
+        while new_start < new_end and new_text[new_start].isspace():
+            new_start += 1
+        while new_end > new_start and new_text[new_end - 1].isspace():
+            new_end -= 1
+        if new_start < last_end:
+            new_start = last_end
+        if new_end > new_start:
+            result.append((new_start, new_end, style))
+            last_end = new_end
+    return result
 
 
 def decorate_with_braille_markers(

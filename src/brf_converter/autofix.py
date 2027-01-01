@@ -14,11 +14,17 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 
+from .emphasis import remap_spans
 from .models import Block
 from .proofread import Issue, check_blocks, check_spelling
-from .spellcheck import RUSSIAN_WORD_RE, RussianSpellchecker
+from .spellcheck import (
+    RUSSIAN_WORD_RE,
+    RussianSpellchecker,
+    is_frequent_russian_word,
+)
 
 
 @dataclass(slots=True)
@@ -32,6 +38,10 @@ class AutoFixReport:
     remaining: list[Issue] = field(default_factory=list)
     remaining_spelling: int = 0
     cancelled: bool = False
+    suggestion_limit_reached: bool = False
+    excluded_skipped: int = 0
+    spelling_autofix_skipped: bool = False
+    spelling_unknown_words: int = 0
 
     @property
     def remaining_total(self) -> int:
@@ -66,6 +76,8 @@ _LATIN_TO_CYRILLIC = str.maketrans(
 _CYRILLIC_TO_LATIN = str.maketrans(
     "АВСЕНКМОРТХУасеорху", "ABCEHKMOPTXYaceopxy"
 )
+_DIGIT_LOWER_RE = re.compile(r"(?<=\d)(?=[а-яё])")
+_LOWER_WORD_RE = re.compile(r"[а-яё]+")
 
 
 def fix_mechanical(text: str) -> tuple[str, int]:
@@ -209,28 +221,52 @@ def _edit_distance(first: str, second: str) -> int:
 def choose_autocorrection(word: str, checker: RussianSpellchecker) -> str | None:
     """Вернуть только уверенно лучшую замену опечатки или None.
 
-    Слова короче четырёх букв, слова из одних прописных и слова со смешанным
-    алфавитом не трогаем.  Допускаем обычные слова и слова с заглавной первой
-    буквой.  Сравниваем без учёта регистра, но замену берём в написании
-    Hunspell.  Среди подсказок предпочитаем ближайшую по написанию;
-    одинаково хорошие варианты считаем неоднозначными.
+    Автозамена — только консервативная: слово и замена должны совпадать по
+    первой и последней букве, кандидат должен быть частым русским словом из
+    FrequencyWords, а всё слово — обычным строчным или с заглавной первой
+    буквой.  Не трогаем CamelCase, растянутые повторы букв, короткие слова и
+    слова из одних прописных.  Сравниваем без учёта регистра, но замену берём
+    в написании Hunspell.  Среди подсказок предпочитаем ближайшую по
+    написанию; одинаково хорошие варианты считаем неоднозначными.
     """
 
-    if len(word) < 4 or not word.isalpha():
+    if len(word) < 4 or not word.isalpha() or not (word.islower() or word.istitle()):
         return None
-    if word.isupper():
+    if re.search(r"(.)\1\1", word.casefold()):
         return None
     lowered = word.lower()
+    first_letter = lowered[0]
+    last_letter = lowered[-1]
     scored: list[tuple[float, str]] = []
     for candidate in checker.suggest(word, limit=20):
         if (
             not candidate
             or candidate == word
+            or not (candidate.islower() or candidate.istitle())
             or any(char.isspace() for char in candidate)
             or not candidate.replace("-", "").isalpha()
         ):
             continue
         lowered_candidate = candidate.lower()
+        if (
+            lowered_candidate[0] != first_letter
+            or lowered_candidate[-1] != last_letter
+            or not is_frequent_russian_word(candidate)
+        ):
+            continue
+        if len(candidate) < len(word):
+            # A shorter correction is allowed only when it removes one of two
+            # identical adjacent letters: «школаа» → «школа».  Other deletions
+            # («ресно» → «рено») are too often a wrong guess.
+            if len(candidate) != len(word) - 1:
+                continue
+            removed_double = any(
+                lowered[i] == lowered[i - 1]
+                and lowered[:i] + lowered[i + 1:] == lowered_candidate
+                for i in range(1, len(lowered))
+            )
+            if not removed_double:
+                continue
         distance = _edit_distance(lowered, lowered_candidate)
         score = distance
         if len(candidate) != len(word):
@@ -264,17 +300,132 @@ def _replace_words(text: str, replacements: dict[str, str]) -> tuple[str, int]:
     return RUSSIAN_WORD_RE.sub(substitute, text), count
 
 
+def _changed_block(block: Block, new_text: str) -> Block:
+    """Создать изменённый блок, перенеся на новый текст пометки оформления."""
+
+    return Block(
+        kind=block.kind,
+        text=new_text,
+        level=block.level,
+        emphasis=remap_spans(block.text, new_text, block.emphasis),
+    )
+
+
+def merge_broken_words(
+    blocks: list[Block],
+    checker: RussianSpellchecker,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> tuple[list[Block], int]:
+    """Склеить два соседних слова, разорванных при распознавании.
+
+    Склеиваем, только если оба куска словарь не знает, а их объединение
+    является словарным словом.  Это отсекает обычные пары известных слов
+    («в месте» → «вместе» не трогаем).
+    """
+
+    result: list[Block] = []
+    total = 0
+    for block in blocks:
+        if cancel_event is not None and cancel_event.is_set():
+            result.append(block)
+            continue
+        text = block.text
+        merged_total = 0
+        for _ in range(3):
+            matches = list(RUSSIAN_WORD_RE.finditer(text))
+            if len(matches) < 2:
+                break
+            parts: list[str] = []
+            position = 0
+            index = 0
+            merged = 0
+            while index < len(matches) - 1:
+                left = matches[index]
+                right = matches[index + 1]
+                gap = text[left.end():right.start()]
+                if gap in (" ", "\t"):
+                    left_word = left.group(0)
+                    right_word = right.group(0)
+                    if (
+                        not checker.is_correct(left_word)
+                        and not checker.is_correct(right_word)
+                        and checker.is_correct(left_word + right_word)
+                    ):
+                        parts.append(text[position:left.start()])
+                        parts.append(left_word + right_word)
+                        position = right.end()
+                        merged += 1
+                        index += 2
+                        continue
+                index += 1
+            if not merged:
+                break
+            text = "".join(parts) + text[position:]
+            merged_total += merged
+            if cancel_event is not None and cancel_event.is_set():
+                break
+        if merged_total:
+            result.append(_changed_block(block, text))
+            total += merged_total
+        else:
+            result.append(block)
+    return result, total
+
+
+def fix_digit_letter_spaces(
+    blocks: list[Block],
+    checker: RussianSpellchecker,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> tuple[list[Block], int]:
+    """Вставить пробел между числом и русским словом: «28октября»."""
+
+    result: list[Block] = []
+    total = 0
+    for block in blocks:
+        if cancel_event is not None and cancel_event.is_set():
+            result.append(block)
+            continue
+        text = block.text
+        parts: list[str] = []
+        position = 0
+        changed = 0
+        for match in _DIGIT_LOWER_RE.finditer(text):
+            word_match = _LOWER_WORD_RE.match(text, match.start())
+            if word_match is None or len(word_match.group(0)) < 2:
+                continue
+            suffix = word_match.group(0)
+            if not checker.is_correct(suffix):
+                continue
+            parts.append(text[position:match.start()])
+            parts.append(" ")
+            position = match.start()
+            changed += 1
+        if changed:
+            parts.append(text[position:])
+            result.append(_changed_block(block, "".join(parts)))
+            total += changed
+        else:
+            result.append(block)
+    return result, total
+
+
 def auto_fix_blocks(
     blocks: list[Block],
     checker: RussianSpellchecker,
     *,
-    max_rounds: int = 2,
     cancel_event: threading.Event | None = None,
+    excluded_words: set[str] | list[str] | tuple[str, ...] | None = None,
+    suggestion_budget_seconds: float | None = 30.0,
+    max_spelling_autofix_words: int = 200,
 ) -> tuple[list[Block], AutoFixReport]:
     """Автоматически исправить безопасные замечания и заново проверить текст.
 
-    Возвращает изменённые блоки и отчёт.  В изменённых абзацах пометки
-    курсива и жирного сбрасываются, как и при ручной правке абзаца.
+    Возвращает изменённые блоки и отчёт.  Пометки курсива и жирного
+    переносятся на изменённый текст.  На подбор орфографических подсказок
+    даётся ограниченное время; если лимит достигнут, оставшиеся замечания
+    сохраняются, а повторный запуск продолжит работу.
     """
 
     working = [
@@ -288,58 +439,87 @@ def auto_fix_blocks(
     ]
     originals = [block.text for block in blocks]
     report = AutoFixReport()
+    excluded = {str(word).casefold() for word in (excluded_words or ()) if word}
 
-    for _ in range(max_rounds):
-        if cancel_event is not None and cancel_event.is_set():
+    def cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    # Чистые механические правила и правила, подтверждаемые словарём.
+    for index, block in enumerate(working):
+        if cancelled():
             report.cancelled = True
             return working, report
-        changed = False
+        new_text, fixed = fix_mechanical(block.text)
+        if new_text != block.text:
+            working[index] = _changed_block(block, new_text)
+            report.mechanical_fixes += fixed
+            block = working[index]
 
-        for index, block in enumerate(working):
-            new_text, fixed = fix_mechanical(block.text)
-            new_text, extra = fix_dictionary_mechanics(new_text, checker)
-            fixed += extra
-            if new_text != block.text:
-                working[index] = Block(
-                    kind=block.kind,
-                    text=new_text,
-                    level=block.level,
-                    emphasis=[],
-                )
-                report.mechanical_fixes += fixed
-                changed = True
+        new_text, fixed = fix_dictionary_mechanics(block.text, checker)
+        if new_text != block.text:
+            working[index] = _changed_block(block, new_text)
+            report.mechanical_fixes += fixed
 
-        issues = check_spelling(working, checker, cancel_event=cancel_event)
-        if cancel_event is not None and cancel_event.is_set():
-            report.cancelled = True
-            return working, report
+    if cancelled():
+        report.cancelled = True
+        return working, report
+    issues = check_spelling(working, checker, cancel_event=cancel_event)
+    if cancelled():
+        report.cancelled = True
+        return working, report
 
-        replacements: dict[str, str] = {}
-        for issue in issues:
-            word = issue.word
-            if word is None or word in replacements:
+    # Ошибки распознавания: разорванные слова и слитые число+слово.
+    working, merged = merge_broken_words(working, checker, cancel_event=cancel_event)
+    report.mechanical_fixes += merged
+    working, digit_fixed = fix_digit_letter_spaces(
+        working, checker, cancel_event=cancel_event
+    )
+    report.mechanical_fixes += digit_fixed
+    if cancelled():
+        report.cancelled = True
+        return working, report
+
+    present_words: set[str] = set()
+    for block in working:
+        present_words.update(
+            match.group(0) for match in RUSSIAN_WORD_RE.finditer(block.text)
+        )
+
+    replacements: dict[str, str] = {}
+    unknown_words = [
+        word
+        for word in {issue.word for issue in issues if issue.word}
+        if word in present_words
+    ]
+    report.spelling_unknown_words = len(unknown_words)
+    if len(unknown_words) > max_spelling_autofix_words:
+        report.spelling_autofix_skipped = True
+    else:
+        deadline = (
+            time.monotonic() + max(0.0, float(suggestion_budget_seconds))
+            if suggestion_budget_seconds is not None
+            else None
+        )
+        for word in sorted(unknown_words):
+            if word.casefold() in excluded:
+                report.excluded_skipped += 1
                 continue
+            if deadline is not None and time.monotonic() >= deadline:
+                report.suggestion_limit_reached = True
+                break
             choice = choose_autocorrection(word, checker)
             if choice is not None:
                 replacements[word] = choice
-        if replacements:
-            for index, block in enumerate(working):
-                new_text, fixed = _replace_words(block.text, replacements)
-                if fixed:
-                    working[index] = Block(
-                        kind=block.kind,
-                        text=new_text,
-                        level=block.level,
-                        emphasis=[],
-                    )
-                    report.spelling_fixes += fixed
-                    changed = True
-            report.replacements.extend(sorted(replacements.items()))
 
-        if not changed:
-            break
+    if replacements:
+        for index, block in enumerate(working):
+            new_text, fixed = _replace_words(block.text, replacements)
+            if fixed:
+                working[index] = _changed_block(block, new_text)
+                report.spelling_fixes += fixed
+        report.replacements = sorted(replacements.items())
 
-    if cancel_event is not None and cancel_event.is_set():
+    if cancelled():
         report.cancelled = True
         return working, report
 
@@ -348,7 +528,7 @@ def auto_fix_blocks(
     )
     technical = check_blocks(working, cancel_event=cancel_event)
     spelling = check_spelling(working, checker, cancel_event=cancel_event)
-    if cancel_event is not None and cancel_event.is_set():
+    if cancelled():
         report.cancelled = True
         return working, report
     report.remaining = sorted(

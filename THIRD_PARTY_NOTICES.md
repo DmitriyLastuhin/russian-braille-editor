@@ -63,3 +63,15 @@
 Они воспроизводят таблицу `data/chtenie.json` того же проекта Braille
 Encoding Converter (автор Андрей Якубой, версия 2026.09.30); условия и
 указание авторства те же.
+
+## Частотный список русских слов
+
+Файл `assets/ru_frequency_50k.txt` — список 50 000 русских слов с частотами
+FrequencyWords (список `content/2018/ru/ru_50k.txt`, автор Hermit Dave,
+https://github.com/hermitdave/FrequencyWords). Источник частот — корпус
+OpenSubtitles 2018 (https://opus.nlpl.eu/OpenSubtitles2018.php). Содержимое
+списка распространяется по лицензии Creative Commons Attribution-ShareAlike
+4.0: https://creativecommons.org/licenses/by-sa/4.0/ . Список используется
+без изменений как дополнительный фильтр орфографической автозамены: замена
+допускается только на частое словарное слово. Лицензия на код репозитория
+FrequencyWords (MIT) не относится к самим данным списка.

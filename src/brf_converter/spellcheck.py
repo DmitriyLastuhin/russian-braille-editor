@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 
 from .paths import resource_root
@@ -13,6 +14,32 @@ class SpellcheckError(RuntimeError):
 RUSSIAN_WORD_RE = re.compile(r"[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*")
 
 _checker: "RussianSpellchecker | None" = None
+
+
+@lru_cache(maxsize=1)
+def frequent_russian_words() -> frozenset[str]:
+    """Частые русские слова из списка FrequencyWords (OpenSubtitles, 2018).
+
+    Список используется только как дополнительный фильтр для автозамены:
+    заменять неизвестное слово на словарное можно лишь тогда, когда
+    предлагаемое слово действительно распространено.  Это отсекает замены
+    сленга и обрывков на случайные словарные слова.
+    """
+
+    path = resource_root() / "assets" / "ru_frequency_50k.txt"
+    try:
+        lines = path.read_text("utf-8").splitlines()
+    except OSError:
+        return frozenset()
+    return frozenset(
+        parts[0].lower().replace("ё", "е")
+        for line in lines
+        if (parts := line.split())
+    )
+
+
+def is_frequent_russian_word(word: str) -> bool:
+    return word.lower().replace("ё", "е") in frequent_russian_words()
 
 
 class RussianSpellchecker:

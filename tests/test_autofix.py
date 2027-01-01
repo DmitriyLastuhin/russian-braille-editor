@@ -8,9 +8,12 @@ from brf_converter.autofix import (
     auto_fix_blocks,
     choose_autocorrection,
     fix_dictionary_mechanics,
+    fix_digit_letter_spaces,
     fix_mechanical,
+    merge_broken_words,
 )
 from brf_converter.models import Block
+from brf_converter.emphasis import remap_spans
 from brf_converter.spellcheck import RussianSpellchecker
 
 
@@ -68,34 +71,42 @@ def test_fix_dictionary_mechanics_repairs_mixed_alphabet_only_when_dictionary_co
 
 def test_choose_autocorrection_prefers_confident_variant_only(checker):
     assert choose_autocorrection("превет", checker) == "привет"
-    assert choose_autocorrection("ашибка", checker) == "ошибка"
-    assert choose_autocorrection("ёжык", checker) == "ёжик"
+    # «ашибка» требовала бы замены первой буквы, «ёжык» нет в списке частых
+    # слов — такие неоднозначные случаи остаются человеку.
+    assert choose_autocorrection("ашибка", checker) is None
+    assert choose_autocorrection("ёжык", checker) is None
     assert choose_autocorrection("деревяный", checker) == "деревянный"
     assert choose_autocorrection("програма", checker) == "программа"
     assert choose_autocorrection("школаа", checker) == "школа"
+    assert choose_autocorrection("сабака", checker) == "собака"
     # Ambiguous suggestions are left for the human.
-    assert choose_autocorrection("сабака", checker) is None
     assert choose_autocorrection("малако", checker) is None
     assert choose_autocorrection("константин", checker) == "Константин"
     assert choose_autocorrection("Превет", checker) == "Привет"
-    assert choose_autocorrection("Ашибка", checker) == "Ошибка"
+    assert choose_autocorrection("Ашибка", checker) is None
     assert choose_autocorrection("ПРЕВЕТ", checker) is None
     assert choose_autocorrection("превет", checker) != "ревет"
+    # FrequencyWords protects against guessing slang or OCR fragments.
+    for uncertain in (
+        "СкайНет", "Эмммм", "активку", "доус", "живались", "зали", "затель",
+        "контрал", "мбит", "нуться", "ресно", "торжению", "форматнул",
+    ):
+        assert choose_autocorrection(uncertain, checker) is None
 
 
 def test_auto_fix_blocks_fixes_confidence_and_leaves_ambiguous_words(checker):
     source = "Это  превет мир. Ашибка и сабака, програма.\n"
     blocks = [Block("paragraph", source)]
     fixed, report = auto_fix_blocks(blocks, checker)
-    assert fixed[0].text == "Это привет мир. Ошибка и сабака, программа.\n"
+    assert fixed[0].text == "Это привет мир. Ашибка и собака, программа.\n"
     assert report.mechanical_fixes == 1
     assert report.spelling_fixes == 3
     assert report.changed_blocks == 1
     assert ("превет", "привет") in report.replacements
-    assert ("Ашибка", "Ошибка") in report.replacements
+    assert ("сабака", "собака") in report.replacements
     assert ("програма", "программа") in report.replacements
     assert report.remaining_total > 0
-    assert any(issue.word == "сабака" for issue in report.remaining)
+    assert any(issue.word == "Ашибка" for issue in report.remaining)
 
 
 def test_auto_fix_blocks_rechecks_mechanical_issues_after_editing(checker):
@@ -111,17 +122,74 @@ def test_auto_fix_blocks_rechecks_mechanical_issues_after_editing(checker):
     assert not any("пропущен пробел" in issue.message for issue in report.remaining)
 
 
-def test_auto_fix_does_not_touch_emphasis_of_unchanged_paragraph(checker):
+def test_auto_fix_preserves_emphasis_in_changed_and_unchanged_paragraph(checker):
     blocks = [
         Block("paragraph", "Хороший текст.", emphasis=[(0, 5, "italic")]),
-        Block("paragraph", "превет", emphasis=[(0, 3, "bold")]),
+        Block("paragraph", "Это  превет мир.", emphasis=[(5, 11, "bold")]),
     ]
     fixed, report = auto_fix_blocks(blocks, checker)
     assert fixed[0].text == "Хороший текст."
     assert fixed[0].emphasis == [(0, 5, "italic")]
-    assert fixed[1].text == "привет"
-    assert fixed[1].emphasis == []
+    assert fixed[1].text == "Это привет мир."
+    assert fixed[1].emphasis == [(4, 10, "bold")]
     assert report.changed_blocks == 1
+
+
+def test_remap_spans_shifts_and_extends_emphasis_after_edits():
+    old = "Очень   длинное слово."
+    new = "Очень длинное слово!"
+    assert remap_spans(old, new, [(8, 15, "italic")]) == [(6, 13, "italic")]
+    assert remap_spans("превет мир", "привет мир", [(0, 6, "bold")]) == [
+        (0, 6, "bold")
+    ]
+    assert remap_spans("слово", "слово ", [(0, 5, "italic")]) == [
+        (0, 5, "italic")
+    ]
+
+
+def test_merge_broken_words_joins_only_two_unknown_parts(checker):
+    fixed, count = merge_broken_words(
+        [Block("paragraph", "выклю чателя. потря сающий.")], checker
+    )
+    assert fixed[0].text == "выключателя. потрясающий."
+    assert count == 2
+    # Both words are known, so a legitimate phrase is not joined.
+    assert merge_broken_words([Block("paragraph", "в месте")], checker)[0][0].text == "в месте"
+
+
+def test_fix_digit_letter_spaces_adds_space_only_before_known_word(checker):
+    fixed, count = fix_digit_letter_spaces(
+        [Block("paragraph", "28октября 2008 года; 1С остаётся.")], checker
+    )
+    assert fixed[0].text == "28 октября 2008 года; 1С остаётся."
+    assert count == 1
+
+
+def test_auto_fix_respects_excluded_words_and_suggestion_budget(checker):
+    blocks = [Block("paragraph", "превет и сабака")]
+    fixed, report = auto_fix_blocks(
+        blocks, checker, excluded_words={"превет"}, suggestion_budget_seconds=None
+    )
+    assert fixed[0].text == "превет и собака"
+    assert report.excluded_skipped == 1
+    timed_fixed, timed_report = auto_fix_blocks(
+        blocks, checker, suggestion_budget_seconds=0
+    )
+    assert timed_fixed[0].text == "превет и сабака"
+    assert timed_report.suggestion_limit_reached is True
+    assert timed_report.spelling_fixes == 0
+
+
+def test_auto_fix_does_not_guess_spelling_in_noisy_text(checker):
+    fixed, report = auto_fix_blocks(
+        [Block("paragraph", "превет и сабака")],
+        checker,
+        max_spelling_autofix_words=1,
+    )
+    assert fixed[0].text == "превет и сабака"
+    assert report.spelling_autofix_skipped is True
+    assert report.spelling_fixes == 0
+    assert report.remaining_spelling == 2
 
 
 def test_auto_fix_keeps_uppercase_word_and_fixes_title_case_typo(checker):
