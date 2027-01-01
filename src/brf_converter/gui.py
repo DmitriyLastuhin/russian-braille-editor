@@ -1969,11 +1969,6 @@ def main(argv: list[str] | None = None) -> int:
                 params_parent, label="Разре&шить перезапись готовых файлов"
             )
             self.overwrite_check.SetValue(False)
-            self.autofix_before_convert_check = wx.CheckBox(
-                params_parent,
-                label="Проверять и исправлять текст перед преобразованием",
-            )
-            self.autofix_before_convert_check.SetValue(True)
             for check in (
                 self.separators_check,
                 self.all_separators_check,
@@ -1986,7 +1981,6 @@ def main(argv: list[str] | None = None) -> int:
                 self.clean_text_check,
                 self.emotion_text_check,
                 self.overwrite_check,
-                self.autofix_before_convert_check,
             ):
                 params_box.Add(check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
             root.Add(params_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
@@ -2050,7 +2044,6 @@ def main(argv: list[str] | None = None) -> int:
                 ("table_of_contents", self.toc_check),
                 ("page_numbers", self.page_numbers_check),
                 ("overwrite", self.overwrite_check),
-                ("autofix_before_convert", self.autofix_before_convert_check),
             ):
                 if key in data:
                     widget.SetValue(bool(data[key]))
@@ -2081,6 +2074,7 @@ def main(argv: list[str] | None = None) -> int:
             data.pop("output_russian_brl", None)
             data.pop("output_brf", None)
             data.pop("autofix_autorun", None)
+            data.pop("autofix_before_convert", None)
             data.update({
                 "width": self.width_spin.GetValue(),
                 "indent": self.indent_spin.GetValue(),
@@ -2102,7 +2096,6 @@ def main(argv: list[str] | None = None) -> int:
                 "output_clean_text": self.clean_text_check.GetValue(),
                 "output_emotion_text": self.emotion_text_check.GetValue(),
                 "overwrite": self.overwrite_check.GetValue(),
-                "autofix_before_convert": self.autofix_before_convert_check.GetValue(),
                 "output_dir": self.output_ctrl.GetValue().strip(),
             })
             try:
@@ -2196,7 +2189,6 @@ def main(argv: list[str] | None = None) -> int:
                 self.page_numbers_check, self.page_lines_spin, self.format_radio,
                 self.clean_text_check, self.emotion_text_check,
                 self.overwrite_check,
-                self.autofix_before_convert_check,
             ):
                 widget.Enable(not self.busy)
             self.all_separators_check.Enable(
@@ -2582,7 +2574,6 @@ def main(argv: list[str] | None = None) -> int:
             inputs = list(self.inputs)
             prepared = dict(self.edited_documents)
             relative_dirs = dict(self.output_subdirs)
-            auto_fix_before_convert = self.autofix_before_convert_check.GetValue()
             threading.Thread(
                 target=self._worker,
                 args=(
@@ -2591,7 +2582,7 @@ def main(argv: list[str] | None = None) -> int:
                     options,
                     prepared,
                     relative_dirs,
-                    auto_fix_before_convert,
+                    True,
                 ),
                 daemon=True,
             ).start()
