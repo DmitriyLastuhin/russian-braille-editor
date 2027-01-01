@@ -168,6 +168,12 @@ def main(argv: list[str] | None = None) -> int:
     if not 0 <= args.indent <= 12:
         print("Ошибка: отступ должен быть от 0 до 12 ячеек", file=sys.stderr)
         return 2
+    if args.indent >= args.width:
+        print(
+            "Ошибка: абзацный отступ должен быть меньше ширины строки",
+            file=sys.stderr,
+        )
+        return 2
     if not 3 <= args.lines_per_page <= 200:
         print("Ошибка: число строк на странице должно быть от 3 до 200", file=sys.stderr)
         return 2

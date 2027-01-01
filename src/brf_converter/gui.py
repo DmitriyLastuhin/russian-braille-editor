@@ -1929,6 +1929,17 @@ def main(argv: list[str] | None = None) -> int:
                 return
             self.output_ctrl.SetValue(str(self._out_dir))
             options = self._collect_options()
+            if options.paragraph_indent >= options.width:
+                wx.MessageBox(
+                    "Абзацный отступ должен быть меньше ширины строки. "
+                    f"Сейчас отступ {options.paragraph_indent}, "
+                    f"ширина {options.width}. Уменьшите отступ или увеличьте ширину.",
+                    "Параметры Брайля",
+                    wx.OK | wx.ICON_INFORMATION,
+                    self,
+                )
+                self.indent_spin.SetFocus()
+                return
             self.cancel_event.clear()
             self.busy = True
             self._done_indices = set()

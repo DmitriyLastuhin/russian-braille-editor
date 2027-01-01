@@ -4,6 +4,7 @@ import ctypes
 import os
 
 from .paths import liblouis_bin, liblouis_tables
+from .braille_ascii import BRAILLE_ASCII_CHARACTERS
 from .russian_rules import (
     confirmed_phone_numbers,
     fix_phone_number_signs,
@@ -176,4 +177,4 @@ def translate_text(text: str, *, capital_mode: str = "literary") -> str:
 def brf_character_set() -> set[str]:
     """Return the ASCII characters that occur in six-dot Braille ASCII."""
 
-    return set(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
+    return set(BRAILLE_ASCII_CHARACTERS)

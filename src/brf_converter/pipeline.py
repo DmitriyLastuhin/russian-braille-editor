@@ -159,6 +159,18 @@ def convert_file(
             f"неизвестный основной формат Брайля: {opts.braille_format!r}; "
             f"допустимы {BRAILLE_RUSSIAN_BRL!r} и {BRAILLE_BRF!r}"
         )
+    # Проверяем параметры до чтения документа: иначе недопустимое сочетание
+    # «ширина 10 — отступ 10» из полей GUI/CLI обрывало преобразование
+    # внутренним ValueError из вёрстки вместо понятного сообщения.
+    if opts.width < 8:
+        raise ConversionError("ширина строки должна быть не меньше 8 ячеек")
+    if not 0 <= opts.paragraph_indent < opts.width:
+        raise ConversionError(
+            f"абзацный отступ ({opts.paragraph_indent}) должен быть меньше "
+            f"ширины строки ({opts.width})"
+        )
+    if not 3 <= opts.lines_per_page <= 200:
+        raise ConversionError("число строк на странице должно быть от 3 до 200")
     src = Path(input_path).expanduser().resolve()
     if not src.is_file():
         raise ConversionError(f"файл не найден: {src}")

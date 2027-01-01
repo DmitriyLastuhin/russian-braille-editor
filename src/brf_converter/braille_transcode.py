@@ -222,9 +222,24 @@ def _cp866_tables(source: str) -> tuple[dict[str, int], dict[int, str]]:
 
 
 def _describe_position(text: str, index: int) -> str:
-    line = text.count("\n", 0, index) + 1
-    start = text.rfind("\n", 0, index) + 1
-    column = index - start + 1
+    # Одиночный CR, CRLF и разрыв страницы — тоже границы строки/страницы.
+    # Иначе ошибка после них показывала бы неверный номер строки и столбец.
+    line = 1
+    column = 1
+    position = 0
+    while position < index:
+        char = text[position]
+        if char == "\r":
+            if position + 1 < len(text) and text[position + 1] == "\n":
+                position += 1
+            line += 1
+            column = 1
+        elif char in "\n\f":
+            line += 1
+            column = 1
+        else:
+            column += 1
+        position += 1
     return f"строка {line}, позиция {column}"
 
 
@@ -466,7 +481,7 @@ def convert_cells(text: str, source: str, target: str) -> tuple[str, list[str]]:
         cells = logos_to_cells(text)
     else:
         cells = chtenie_to_cells(text)
-    if not cells:
+    if not any(char not in "\r\n\f" for char in cells):
         raise BrailleTranscodeError("файл не содержит брайлевских знаков")
     if target == ENCODING_BRF:
         return cells_to_brf(cells)
@@ -513,14 +528,17 @@ def _decode_input(data: bytes, source: str) -> str:
                 f"встретился недопустимый байт 0x{data[exc.start]:02X} "
                 f"в позиции {exc.start + 1}"
             ) from exc
+    removed_bom = 0
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
+        removed_bom = 3
     try:
         return data.decode("ascii")
     except UnicodeDecodeError as exc:
         raise BrailleTranscodeError(
             "BRF (Braille ASCII) должен содержать только символы ASCII; "
-            f"встретился байт 0x{data[exc.start]:02X} в позиции {exc.start + 1}"
+            f"встретился байт 0x{data[exc.start]:02X} "
+            f"в позиции {exc.start + 1 + removed_bom}"
         ) from exc
 
 

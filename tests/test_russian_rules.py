@@ -31,6 +31,7 @@ def test_phone_cue_allows_short_local_number_shapes():
     assert translate_text("Факс 12-34-56") == "FAKS #AB-CD-EF"
     assert translate_text("495-123-45-67 — телефон.") == "#DIE-ABC-DE-FG- TELEFON4"
     assert translate_text("Мой номер — 12-34-56.") == "MO& NOMER- #AB-CD-EF,4"
+    assert translate_text("В телефоне: 555-35-35.") == "W TELEFONE3 #EEE-CE-CE,4"
 
 
 def test_short_number_chain_without_phone_context_is_not_guessed():
@@ -50,6 +51,31 @@ def test_media_word_and_previous_sentence_are_not_phone_cues():
     assert translate_text("Телефон: 123-45-67. Код 100-20-30.") == (
         "TELEFON3 #ABC-DE-FG,4 KOD #AJJ-#BJ-#CJ,4"
     )
+
+
+def test_phone_fix_never_spills_into_adjacent_arithmetic_or_dates():
+    assert translate_text("Телефон: 123-45-67 100-20-30=50.") == (
+        "TELEFON3 #ABC-DE-FG #AJJ-#BJ-#CJ 7#EJ,4"
+    )
+    assert translate_text("8-800-555-35-35, 35-35=0.") == (
+        "#H-HJJ-EEE-CE-CE,1#CE-#CE 7#J,4"
+    )
+    assert translate_text("Тел. 123-45-67, 123-45=78.") == (
+        "TEL4 #ABC-DE-FG,1#ABC-#DE 7#GH,4"
+    )
+    assert translate_text("8-800-555-35-35, 555-35=90.") == (
+        "#H-HJJ-EEE-CE-CE,1#EEE-#CE 7#IJ,4"
+    )
+    assert translate_text("8-800-555-35-35 2026-01-01") == (
+        "#H-HJJ-EEE-CE-CE #BJBF-#JA-#JA"
+    )
+    assert translate_text("8-800-555-35-35, 2026-01-01") == (
+        "#H-HJJ-EEE-CE-CE,1#BJBF-#JA-#JA"
+    )
+    assert translate_text("8-800-555-35-35 12-34-56") == (
+        "#H-HJJ-EEE-CE-CE #AB-#CD-#EF"
+    )
+    assert translate_text("Тел. 123-45-67 10-20.") == "TEL4 #ABC-DE-FG #AJ-#BJ,4"
 
 
 @pytest.mark.parametrize(
@@ -114,6 +140,15 @@ def test_emphasis_markers_do_not_break_quote_or_bracket_context():
         assert translate_text(quoted) == f"{marker}8DA0{marker}"
         bracketed = decorate_with_braille_markers("дом[сада]", [(3, 9, style)])
         assert translate_text(bracketed) == f"DOM{marker},(SADA,){marker}"
+
+
+def test_phone_number_with_partially_emphasized_digits_keeps_one_digit_sign():
+    italic = decorate_with_braille_markers("8-800-555-35-35", [(2, 3, "italic")])
+    bold = decorate_with_braille_markers("8-800-555-35-35", [(2, 3, "bold")])
+    assert translate_text(italic) == "#H-_H_JJ-EEE-CE-CE"
+    assert translate_text(bold) == "#H-]H]JJ-EEE-CE-CE"
+    middle = decorate_with_braille_markers("8-800-555-35-35", [(11, 13, "italic")])
+    assert translate_text(middle) == "#H-HJJ-EEE-C_E-_CE"
 
 
 def test_square_brackets_get_recognition_dot_only_where_needed():

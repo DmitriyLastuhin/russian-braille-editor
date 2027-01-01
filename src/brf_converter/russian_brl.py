@@ -18,13 +18,11 @@ from __future__ import annotations
 0x19 — Y.
 """
 
+from .braille_ascii import BRAILLE_ASCII
 from .validator import validate_brf
 
 
 RUSSIAN_BRL_SUFFIX = "-braille-ru.brl"
-
-# Индекс символа в этой строке равен маске клетки: бит 0 — точка 1, ...
-BRAILLE_ASCII = " A1B'K2L@CIF/MSP\"E3H9O6R^DJG>NTQ,*5<-U8V.%[$+X!&;:4\\0Z7(_?W]#Y)="
 
 # Для маски 0..63 выбран печатный символ CP866; для 39 и 61 — управляющие
 # байты. Символы подобраны по таблице liblouis ru-comp8.utb.
@@ -35,8 +33,6 @@ RUSSIAN_CODE_CARRIERS: tuple[str, ...] = (
     "<", "ш", "4", "ю", "0", "з", "7", "ъ", "_", "?", "в", "~", "#", "\x19", "ь", "=",
 )
 
-if len(BRAILLE_ASCII) != 64 or len(set(BRAILLE_ASCII)) != 64:
-    raise RuntimeError("таблица Braille ASCII должна содержать 64 уникальные клетки")
 if len(RUSSIAN_CODE_CARRIERS) != 64 or len(set(RUSSIAN_CODE_CARRIERS)) != 64:
     raise RuntimeError("таблица русского BRL должна содержать 64 уникальных символа")
 

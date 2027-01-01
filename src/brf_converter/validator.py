@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import re
 
+from .braille_ascii import BRAILLE_ASCII_CHARACTERS
+
 
 def validate_brf(
     content: str, *, width: int = 40, allow_form_feed: bool = False
 ) -> list[str]:
-    """Validate the final six-dot BRF text.
+    """Validate canonical final six-dot BRF text.
 
+    Допустимы только 64 канонических символа Braille ASCII, пробельные
+    клетки, переводы строк и (при разрешении) разрыв страницы. Строчные
+    латинские буквы — синонимы только для чтения чужих файлов в transcode.
     Returns a list of problems; an empty list means the basic invariants hold.
     """
 
@@ -16,6 +21,17 @@ def validate_brf(
         return ["пустой BRF-файл"]
     if any(ord(ch) > 127 for ch in content):
         problems.append("в BRF есть символы вне ASCII")
+    invalid_braille = sorted(
+        {
+            ch for ch in content
+            if 32 <= ord(ch) <= 126 and ch not in BRAILLE_ASCII_CHARACTERS
+        }
+    )
+    if invalid_braille:
+        problems.append(
+            "в BRF есть символы вне Braille ASCII: "
+            + ", ".join(repr(ch) for ch in invalid_braille[:10])
+        )
     forbidden = [
         ch for ch in content
         if ord(ch) < 32 and ch not in "\r\n" and not (allow_form_feed and ch == "\f")
@@ -25,7 +41,25 @@ def validate_brf(
     if "\f" in content and not allow_form_feed:
         problems.append("в BRF найден разрыв страницы (form feed)")
 
-    lines = content.replace("\f", "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    # Разрыв страницы начинает новую строку страницы, а не склеивает
+    # содержимое двух страниц. Если перед ним уже был перевод строки
+    # (обычный вывод программы), лишнюю пустую строку не создаём.
+    lines: list[str] = [""]
+    index = 0
+    while index < len(content):
+        char = content[index]
+        if char == "\r":
+            if index + 1 < len(content) and content[index + 1] == "\n":
+                index += 1
+            lines.append("")
+        elif char == "\n":
+            lines.append("")
+        elif char == "\f":
+            if lines[-1]:
+                lines.append("")
+        else:
+            lines[-1] += char
+        index += 1
     if lines and lines[-1] == "":
         lines.pop()
     if not lines:
