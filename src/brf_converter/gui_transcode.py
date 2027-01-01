@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .branding import APP_NAME
+from .branding import APP_PATH_NAME
 from .braille_transcode import (
     ENCODING_BRF,
     ENCODING_UNICODE,
@@ -46,7 +46,7 @@ def show_transcode_dialog(parent, wx, *, out_dir: str | Path | None = None) -> N
             self._out_dir = (
                 Path(default_out).expanduser()
                 if default_out
-                else Path.home() / "Documents" / APP_NAME
+                else Path.home() / "Documents" / APP_PATH_NAME
             )
             self._build()
             self.Bind(wx.EVT_BUTTON, lambda e: self._choose_files(), id=self.add_files_btn.GetId())

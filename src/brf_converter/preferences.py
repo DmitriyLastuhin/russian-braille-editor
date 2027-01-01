@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .branding import APP_NAME, LEGACY_APP_NAME
+from .branding import APP_PATH_NAME, INTERIM_PATH_NAME, LEGACY_APP_NAME
 
 
 def _settings_base() -> Path:
@@ -19,7 +19,13 @@ def _settings_base() -> Path:
 def settings_path() -> Path:
     """Return the per-user settings file (not next to the EXE)."""
 
-    return _settings_base() / APP_NAME / "settings.json"
+    return _settings_base() / APP_PATH_NAME / "settings.json"
+
+
+def interim_settings_path() -> Path:
+    """Папка бета-версии 32 с кириллицей: источник для переноса настроек."""
+
+    return _settings_base() / INTERIM_PATH_NAME / "settings.json"
 
 
 def legacy_settings_path() -> Path:
@@ -42,9 +48,14 @@ def load_settings(path: Path | None = None) -> dict[str, Any]:
     target = settings_path()
     if target.is_file():
         return _read_settings(target)
-    # При первом запуске после переименования подхватываем прежние настройки.
-    # Новый файл появится в папке с новым именем при первом сохранении.
-    return _read_settings(legacy_settings_path())
+    # При первом запуске после переименования подхватываем прежние настройки:
+    # сначала из промежуточной кириллической папки беты 32, затем из старой
+    # папки BRF Converter. Новый файл появится по латинскому пути при первом
+    # сохранении; старые файлы остаются нетронутыми.
+    for previous in (interim_settings_path(), legacy_settings_path()):
+        if previous.is_file():
+            return _read_settings(previous)
+    return {}
 
 
 def save_settings(data: dict[str, Any], path: Path | None = None) -> None:

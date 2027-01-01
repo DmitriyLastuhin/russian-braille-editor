@@ -11,6 +11,7 @@ from .autofix import auto_fix_blocks
 from .branding import (
     APP_NAME,
     APP_NAME_EN,
+    APP_PATH_NAME,
     APP_TAGLINE,
     APP_TAGLINE_EN,
     APP_TITLE,
@@ -1155,7 +1156,7 @@ def main(argv: list[str] | None = None) -> int:
             self.edited_documents: dict[Path, tuple[list[Block], list[str]]] = {}
             self.output_subdirs: dict[Path, Path] = {}
             self._folder_labels: set[str] = set()
-            self._out_dir = Path.home() / "Documents" / APP_NAME
+            self._out_dir = Path.home() / "Documents" / APP_PATH_NAME
             icon = app_icon_path()
             if icon.is_file():
                 try:

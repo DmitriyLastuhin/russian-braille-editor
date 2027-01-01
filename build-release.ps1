@@ -59,8 +59,8 @@ if (-not $SkipTests) {
 
 & $py -m PyInstaller --noconfirm --clean 'brf_converter.spec'
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
-$dist = Join-Path $root 'dist\Русский редактор Брайля'
-$exe = Join-Path $dist 'Русский редактор Брайля.exe'
+$dist = Join-Path $root 'dist\Russian Braille Editor'
+$exe = Join-Path $dist 'Russian Braille Editor.exe'
 if (-not (Test-Path -LiteralPath $exe)) {
     throw 'Built EXE not found.'
 }

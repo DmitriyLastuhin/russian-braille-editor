@@ -9,5 +9,9 @@ APP_TAGLINE = "Конвертер документов и редактор ру�
 APP_TAGLINE_EN = "Document converter and editor for Russian Braille"
 APP_TITLE = f"{APP_NAME} — {APP_NAME_EN}"
 
-# Прежнее имя нужно только для переноса пользовательских настроек.
+# Имя для файлов, папок и исполняемого файла — только латиница.
+APP_PATH_NAME = APP_NAME_EN
+
+# Прежние имена папок нужны только для переноса пользовательских настроек.
+INTERIM_PATH_NAME = APP_NAME
 LEGACY_APP_NAME = "BRF Converter"

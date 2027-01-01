@@ -37,8 +37,8 @@ if (-not $SkipTests) {
 & $py -m PyInstaller --noconfirm --clean 'brf_converter.spec'
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller завершился с ошибкой.' }
 
-$dist = Join-Path $root 'dist\Русский редактор Брайля'
-$exe = Join-Path $dist 'Русский редактор Брайля.exe'
+$dist = Join-Path $root 'dist\Russian Braille Editor'
+$exe = Join-Path $dist 'Russian Braille Editor.exe'
 $louis = Join-Path $dist '_internal\tools\liblouis\bin\lou_translate.exe'
 $table = Join-Path $dist '_internal\tools\liblouis\share\liblouis\tables\ru-litbrl.ctb'
 if (-not ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $louis) -and (Test-Path -LiteralPath $table))) {
