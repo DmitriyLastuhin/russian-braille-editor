@@ -10,7 +10,7 @@ a = Analysis(
     ['launcher_gui.py'],
     pathex=['src'],
     binaries=[],
-    datas=[('tools/liblouis', 'tools/liblouis'), ('README.md', '.'), ('THIRD_PARTY_NOTICES.md', '.'), ('LICENSE', '.'), ('samples', 'samples'), ('assets', 'assets')] + pymorphy_datas,
+    datas=[('tools/liblouis', 'tools/liblouis'), ('tools/llama', 'tools/llama'), ('README.md', '.'), ('THIRD_PARTY_NOTICES.md', '.'), ('LICENSE', '.'), ('samples', 'samples'), ('assets', 'assets')] + pymorphy_datas,
     hiddenimports=pymorphy_hidden,
     hookspath=[],
     hooksconfig={},

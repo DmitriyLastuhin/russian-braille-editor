@@ -1,0 +1,449 @@
+from __future__ import annotations
+
+"""Необязательный локальный умный корректор на YandexGPT-5 Lite 8B.
+
+Модель не входит в комплект: она скачивается по явной команде в пользовательскую
+папку. После загрузки всё выполняется локально. Наружу уходит только запрос
+на скачивание модели, но не текст книги.
+"""
+
+import hashlib
+import json
+import os
+import re
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Callable
+
+from .models import Block
+from .paths import resource_root
+
+
+SMART_MODEL_FILENAME = "YandexGPT-5-Lite-8B-instruct-Q4_K_M.gguf"
+SMART_MODEL_SIZE = 4_920_741_184
+SMART_MODEL_SHA256 = "d9ff5b826f20fbcc2f898f9f2349ac21241579f8fbb79cd32148a333623ba228"
+SMART_MODEL_REVISION = "9fe287d2f512503046bb008aed350f2b4bbb903d"
+SMART_MODEL_REPO = "yandex/YandexGPT-5-Lite-8B-instruct-GGUF"
+SMART_MODEL_URL = (
+    f"https://huggingface.co/{SMART_MODEL_REPO}/resolve/"
+    f"{SMART_MODEL_REVISION}/{SMART_MODEL_FILENAME}"
+)
+SMART_MODEL_LICENSE_URL = (
+    f"https://huggingface.co/{SMART_MODEL_REPO}/blob/{SMART_MODEL_REVISION}/LICENSE"
+)
+SMART_MODEL_LICENSE_FILE = "YandexGPT-5-Lite-8B-LICENSE.txt"
+
+
+class SmartAssistError(RuntimeError):
+    pass
+
+
+class SmartDownloadCancelled(SmartAssistError):
+    pass
+
+
+def smart_data_dir() -> Path:
+    override = os.environ.get("BRF_CONVERTER_SMART_DIR")
+    if override:
+        return Path(override)
+    base = os.environ.get("LOCALAPPDATA")
+    root = Path(base) if base else Path.home() / "AppData" / "Local"
+    return root / "Russian Braille Editor" / "smart"
+
+
+def model_path() -> Path:
+    return smart_data_dir() / SMART_MODEL_FILENAME
+
+
+def partial_model_path() -> Path:
+    return model_path().with_name(SMART_MODEL_FILENAME + ".part")
+
+
+def server_executable() -> Path:
+    return resource_root() / "tools" / "llama" / "llama-server.exe"
+
+
+def license_file() -> Path:
+    return resource_root() / "assets" / SMART_MODEL_LICENSE_FILE
+
+
+def _sha256(path: Path, cancel_event: threading.Event | None = None) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(8 * 1024 * 1024):
+            if cancel_event is not None and cancel_event.is_set():
+                raise SmartDownloadCancelled("Проверка файла отменена.")
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def model_is_installed() -> bool:
+    path = model_path()
+    try:
+        return path.is_file() and path.stat().st_size == SMART_MODEL_SIZE
+    except OSError:
+        return False
+
+
+def model_ready_error() -> str | None:
+    """Короткая причина, почему умный помощник пока недоступен."""
+
+    if not server_executable().is_file():
+        return "В комплекте не найден локальный движок умного помощника."
+    if not model_is_installed():
+        return (
+            "Умная модель не установлена. Откройте «Умный помощник» и скачайте "
+            "модель (около 4,6 ГБ) либо выберите уже скачанный файл."
+        )
+    return None
+
+
+def download_model(
+    destination: Path | None = None,
+    *,
+    progress: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    url: str = SMART_MODEL_URL,
+    opener: Callable[..., object] = urllib.request.urlopen,
+) -> Path:
+    """Скачать модель с докачкой и проверить размер и SHA-256.
+
+    Временный файл ``.part`` не считается установленной моделью. После полной
+    проверки он атомарно переименовывается. При несовпадении хеша скачанный
+    файл удаляется и пользователь получает понятную ошибку.
+    """
+
+    target = destination or model_path()
+    part = target.with_name(target.name + ".part")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file():
+        try:
+            if target.stat().st_size == SMART_MODEL_SIZE and _sha256(target) == SMART_MODEL_SHA256:
+                if progress:
+                    progress(SMART_MODEL_SIZE, SMART_MODEL_SIZE)
+                return target
+        except SmartDownloadCancelled:
+            raise
+        target.unlink(missing_ok=True)
+    have = part.stat().st_size if part.is_file() else 0
+    if have > SMART_MODEL_SIZE:
+        part.unlink(missing_ok=True)
+        have = 0
+    headers = {"User-Agent": "Russian Braille Editor smart model downloader"}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    try:
+        response = opener(urllib.request.Request(url, headers=headers), timeout=120)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 416 and have:
+            part.unlink(missing_ok=True)
+            return download_model(
+                target, progress=progress, cancel_event=cancel_event,
+                url=url, opener=opener,
+            )
+        raise SmartAssistError(
+            f"Не удалось начать скачивание модели: сервер ответил {exc.code}."
+        ) from exc
+    except Exception as exc:
+        raise SmartAssistError(f"Не удалось начать скачивание модели: {exc}") from exc
+    try:
+        status = getattr(response, "status", None) or 200
+        mode = "ab" if have and status == 206 else "wb"
+        if mode == "wb":
+            have = 0
+        total = SMART_MODEL_SIZE
+        if progress:
+            progress(have, total)
+        with response, part.open(mode) as out:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise SmartDownloadCancelled(
+                        "Скачивание остановлено. При следующем запуске оно продолжится."
+                    )
+                chunk = response.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                have += len(chunk)
+                if have > SMART_MODEL_SIZE:
+                    raise SmartAssistError("Сервер прислал файл больше ожидаемого размера.")
+                if progress:
+                    progress(have, total)
+    except SmartAssistError:
+        if part.exists() and part.stat().st_size > SMART_MODEL_SIZE:
+            part.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        raise SmartAssistError(f"Скачивание прервалось: {exc}") from exc
+    actual = part.stat().st_size if part.is_file() else 0
+    if actual != SMART_MODEL_SIZE:
+        raise SmartAssistError(
+            f"Модель скачана не полностью: {actual} из {SMART_MODEL_SIZE} байт. "
+            "Запустите скачивание ещё раз — оно продолжится с этого места."
+        )
+    digest = _sha256(part, cancel_event)
+    if digest != SMART_MODEL_SHA256:
+        part.unlink(missing_ok=True)
+        raise SmartAssistError(
+            "Контрольная сумма модели не совпала с ожидаемой. "
+            "Файл удалён; скачайте его ещё раз из официального источника."
+        )
+    os.replace(part, target)
+    if progress:
+        progress(total, total)
+    return target
+
+
+def remove_model() -> None:
+    for path in (model_path(), partial_model_path()):
+        if path.is_file():
+            path.unlink()
+
+
+@dataclass(slots=True)
+class SafeCorrection:
+    block_index: int
+    old: str
+    new: str
+    old_word: str
+    new_word: str
+
+
+@dataclass(slots=True)
+class SmartResult:
+    blocks: list[Block]
+    corrections: list[SafeCorrection] = field(default_factory=list)
+    uncertain: list[int] = field(default_factory=list)
+
+
+_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)*")
+_DIGIT_RE = re.compile(r"\d")
+
+
+def _words_and_gaps(text: str) -> tuple[list[str], list[str]]:
+    words = list(_WORD_RE.finditer(text))
+    if not words:
+        return [], [text]
+    gaps = [text[: words[0].start()]]
+    gaps.extend(text[a.end():b.start()] for a, b in zip(words, words[1:]))
+    gaps.append(text[words[-1].end():])
+    return [m.group(0) for m in words], gaps
+
+
+def safe_correct_block(
+    original: str,
+    candidate: str,
+    spellchecker,
+) -> tuple[str, list[tuple[str, str]], bool]:
+    """Принять только замены отдельных незнакомых слов; иначе не менять абзац.
+
+    Если модель изменила пунктуацию, пробелы, добавила или удалила слово,
+    вернуть исходный текст с отметкой «требует проверки». Так опасная вставка
+    частицы «не» или замена ссылки не попадут в книгу.
+    """
+
+    old_words, old_gaps = _words_and_gaps(original)
+    new_words, new_gaps = _words_and_gaps(candidate)
+    if len(old_words) != len(new_words) or old_gaps != new_gaps:
+        return original, [], True
+    out = original
+    changes: list[tuple[str, str]] = []
+    # Одинаковое число слов и неизменные разделители позволяют заменять
+    # слова по тем же позициям.
+    for old_word, new_word in zip(old_words, new_words):
+        if old_word == new_word:
+            continue
+        if old_word.replace("ё", "е") == new_word.replace("ё", "е"):
+            # Необязательная нормализация е/ё — не OCR-ошибка и не повод
+            # отклонять остальные исправления абзаца.
+            continue
+        if (
+            _DIGIT_RE.search(new_word)
+            or not new_word
+            or not (old_word.islower() and new_word.islower())
+            or old_word[0].isupper() or new_word[0].isupper()
+            or old_word.isupper() or new_word.isupper()
+            or (
+                min(len(old_word), len(new_word)) > 4
+                and SequenceMatcher(
+                    None, old_word.casefold(), new_word.casefold(), autojunk=False
+                ).ratio() < 0.7
+            )
+        ):
+            # Имена, аббревиатуры, правильные слова и замены только е/ё
+            # автоматически не трогаем.
+            return original, [], True
+        changes.append((old_word, new_word))
+    if not changes:
+        return original, [], False
+    # Заменяем только однозначно разрешённые слова в исходной строке.
+    matches = list(_WORD_RE.finditer(original))
+    pieces: list[str] = []
+    last = 0
+    for old_word, new_word, match in zip(old_words, new_words, matches):
+        if old_word == new_word or old_word.replace("ё", "е") == new_word.replace("ё", "е"):
+            continue
+        pieces.append(original[last:match.start()])
+        pieces.append(new_word)
+        last = match.end()
+    pieces.append(original[last:])
+    out = "".join(pieces)
+    return out, changes, False
+
+
+SMART_SYSTEM_PROMPT = """Ты корректор русского текста, распознанного OCR. Исправляй только явные ошибки распознавания букв внутри слов, повторяющиеся буквы и лишние пробелы внутри слов. НИКОГДА не добавляй и не удаляй слова, частицы, не переставляй слова, не переписывай стиль. Если требуется вставка или удаление целого слова — оставь фрагмент. Сохраняй имена, фамилии, церковные имена, аббревиатуры, числа, ссылки, регистр, пунктуацию и написание е/ё. Верни СТРОГО JSON {"text":"исправленный текст"} без пояснений."""
+
+
+class LocalSmartEngine:
+    """Краткоживущий локальный сервер llama.cpp для одного сеанса коррекции."""
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen | None = None
+        self.port: int | None = None
+
+    def __enter__(self) -> "LocalSmartEngine":
+        ready = model_ready_error()
+        if ready:
+            raise SmartAssistError(ready)
+        if not model_file_verified_for_use():
+            raise SmartAssistError(
+                "Файл модели имеет неверный размер. Удалите его и скачайте снова."
+            )
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        args = [
+            str(server_executable()), "-m", str(model_path()),
+            "--host", "127.0.0.1", "--port", str(self.port),
+            "-ngl", "99", "-c", "8192", "-t", "8", "--no-webui",
+        ]
+        try:
+            self.process = subprocess.Popen(
+                args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=flags,
+            )
+        except OSError as exc:
+            raise SmartAssistError(f"Не удалось запустить локальную модель: {exc}") from exc
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise SmartAssistError("Локальная модель завершилась при запуске.")
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/health", timeout=2
+                ) as response:
+                    if response.status == 200:
+                        return self
+            except Exception:
+                time.sleep(0.4)
+        self.stop()
+        raise SmartAssistError("Локальная модель не запустилась за три минуты.")
+
+    def correct(self, text: str, timeout: int = 180) -> str:
+        if not self.port:
+            raise SmartAssistError("Локальная модель не запущена.")
+        body = {
+            "model": "local",
+            "messages": [
+                {"role": "system", "content": SMART_SYSTEM_PROMPT},
+                {"role": "user", "content": text},
+            ],
+            "temperature": 0.0, "top_p": 1.0, "seed": 42,
+            "max_tokens": min(4096, max(256, len(text) * 2 + 128)),
+            "response_format": {"type": "json_object"}, "stream": False,
+        }
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            return json.loads(payload["choices"][0]["message"]["content"])["text"]
+        except Exception as exc:
+            raise SmartAssistError(f"Локальная модель не смогла исправить абзац: {exc}") from exc
+
+    def stop(self) -> None:
+        process, self.process = self.process, None
+        if process is None:
+            return
+        try:
+            process.terminate()
+            process.wait(timeout=8)
+        except Exception:
+            try:
+                process.kill()
+            except Exception:
+                pass
+
+    def __exit__(self, *args) -> None:
+        self.stop()
+
+
+def model_file_verified_for_use() -> bool:
+    try:
+        return model_path().stat().st_size == SMART_MODEL_SIZE
+    except OSError:
+        return False
+
+
+def improve_blocks(
+    blocks: list[Block],
+    *,
+    spellchecker,
+    engine: LocalSmartEngine,
+    only_unknown: bool = True,
+    cancel_event: threading.Event | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> SmartResult:
+    """Исправить только абзацы с незнакомыми словами; опасные изменения отклонить."""
+
+    from .spellcheck import RUSSIAN_WORD_RE
+
+    out = [Block(b.kind, b.text, b.level, list(b.emphasis)) for b in blocks]
+    corrections: list[SafeCorrection] = []
+    uncertain: list[int] = []
+    targets = []
+    for i, block in enumerate(blocks):
+        if only_unknown:
+            has_unknown = any(
+                len(w) >= 3 and not w.isupper() and not spellchecker.is_correct(w)
+                for w in RUSSIAN_WORD_RE.findall(block.text)
+            )
+            if not has_unknown:
+                continue
+        targets.append(i)
+    for number, index in enumerate(targets, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        original = blocks[index].text
+        if len(original) > 1800:
+            uncertain.append(index)
+            continue
+        try:
+            candidate = engine.correct(original)
+        except SmartAssistError:
+            uncertain.append(index)
+            continue
+        fixed, changes, is_uncertain = safe_correct_block(original, candidate, spellchecker)
+        if is_uncertain:
+            uncertain.append(index)
+            continue
+        if changes and fixed != original:
+            out[index] = Block(
+                out[index].kind, fixed, out[index].level, []  # смещения стилей изменились
+            )
+            for old_word, new_word in changes:
+                corrections.append(SafeCorrection(index, original, fixed, old_word, new_word))
+        if progress:
+            progress(number, len(targets))
+    return SmartResult(out, corrections, uncertain)

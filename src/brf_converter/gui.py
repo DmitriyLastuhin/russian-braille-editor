@@ -32,6 +32,18 @@ from .paths import app_icon_path, resource_root
 from .pipeline import convert_many, prepare_blocks
 from .preferences import load_settings, save_settings
 from .proofread import Issue, check_blocks, check_spelling
+from .smart_assist import (
+    SMART_MODEL_LICENSE_URL,
+    SMART_MODEL_SIZE,
+    LocalSmartEngine,
+    SmartAssistError,
+    SmartDownloadCancelled,
+    download_model,
+    improve_blocks,
+    license_file,
+    model_is_installed,
+    model_path,
+)
 from .spellcheck import SpellcheckError, get_russian_spellchecker
 
 
@@ -170,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
             self._revision = 0
             self._check_running = False
             self._autofix_running = False
+            self._smart_running = False
             self._check_cancel = threading.Event()
             self._check_generation = 0
             self._autofix_history: list[list[Block]] = []
@@ -296,6 +309,9 @@ def main(argv: list[str] | None = None) -> int:
             self.autofix_btn = wx.Button(self, label="&Исправить автоматически")
             self.autofix_btn.SetMinSize((230, 32))
             check_row.Add(self.autofix_btn, 0, wx.LEFT, 8)
+            self.smart_btn = wx.Button(self, label="&Умное исправление…")
+            self.smart_btn.SetMinSize((230, 32))
+            check_row.Add(self.smart_btn, 0, wx.LEFT, 8)
             self.suggest_btn = wx.Button(self, label="Подсказать &замену")
             self.suggest_btn.SetMinSize((190, 32))
             check_row.Add(self.suggest_btn, 0, wx.LEFT, 8)
@@ -375,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
             self.replace_all_btn.Bind(wx.EVT_BUTTON, lambda e: self._replace_all())
             self.check_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_checks())
             self.autofix_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_autofix())
+            self.smart_btn.Bind(wx.EVT_BUTTON, lambda e: self._run_smart())
             self.suggest_btn.Bind(wx.EVT_BUTTON, lambda e: self._suggest_for_issue())
             self.undo_autofix_btn.Bind(
                 wx.EVT_BUTTON, lambda e: self._undo_autofix()
@@ -630,6 +647,7 @@ def main(argv: list[str] | None = None) -> int:
             # сфокусированной кнопки в Windows передаёт фокус следующему
             # элементу (часто списку замечаний) прямо посреди работы.
             self.autofix_btn.Enable(idle or self._autofix_running)
+            self.smart_btn.Enable(idle or self._smart_running)
             self.suggest_btn.Enable(idle)
             self.undo_autofix_btn.Enable(idle and bool(self._autofix_history))
             self.replacements_btn.Enable(idle and bool(self._last_changes))
@@ -877,6 +895,183 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 daemon=True,
             ).start()
+
+        def _download_smart_model(self) -> bool:
+            size_gb = SMART_MODEL_SIZE / 1024**3
+            answer = wx.MessageBox(
+                "Для умного исправления нужна локальная модель "
+                "YandexGPT-5 Lite 8B. Она занимает около "
+                f"{size_gb:.1f} ГБ и скачивается один раз с официального "
+                "хранилища Яндекса. После загрузки текст книги никуда не "
+                "отправляется. Скачать модель сейчас?\n\n"
+                f"Условия лицензии: {SMART_MODEL_LICENSE_URL}\n"
+                f"Текст лицензии сохранён в комплекте: {license_file()}",
+                "Умный помощник",
+                wx.YES_NO | wx.ICON_INFORMATION,
+                self,
+            )
+            if answer != wx.YES:
+                return False
+            progress = wx.ProgressDialog(
+                "Загрузка умной модели",
+                "Подготовка к скачиванию…",
+                1000,
+                self,
+                wx.PD_APP_MODAL | wx.PD_CAN_ABORT | wx.PD_ELAPSED_TIME
+                | wx.PD_ESTIMATED_TIME | wx.PD_REMAINING_TIME,
+            )
+            cancel = threading.Event()
+
+            def report(done: int, total: int) -> None:
+                keep_going, _ = progress.Update(
+                    min(1000, int(done * 1000 / max(1, total))),
+                    f"Скачано {done / 1024**3:.2f} из {total / 1024**3:.2f} ГБ. "
+                    "Можно остановить и продолжить позже.",
+                )
+                if not keep_going:
+                    cancel.set()
+
+            try:
+                download_model(progress=report, cancel_event=cancel)
+            except SmartDownloadCancelled as exc:
+                progress.Destroy()
+                wx.MessageBox(str(exc), "Умный помощник", wx.OK | wx.ICON_INFORMATION, self)
+                return False
+            except SmartAssistError as exc:
+                progress.Destroy()
+                wx.MessageBox(str(exc), "Умный помощник", wx.OK | wx.ICON_ERROR, self)
+                return False
+            progress.Destroy()
+            wx.MessageBox(
+                "Умная модель скачана и проверена. Теперь она работает без интернета.",
+                "Умный помощник",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
+            return True
+
+        def _run_smart(self) -> None:
+            if self._check_running:
+                return
+            if not model_is_installed():
+                if not self._download_smart_model():
+                    return
+            if self._check_running:
+                return
+            self._check_running = True
+            self._smart_running = True
+            self._autofix_running = False
+            self._check_cancel = threading.Event()
+            self._check_generation += 1
+            generation = self._check_generation
+            revision = self._revision
+            blocks = self.get_blocks()
+            self._issues = []
+            self._selected_issue = None
+            self._checked_once = False
+            self._filling_issues = True
+            try:
+                self.issues_list.Clear()
+                self.issues_list.SetSelection(-1)
+            finally:
+                self._filling_issues = False
+            self._last_changes = []
+            self.message_label.SetLabel("")
+            self.issues_label.SetLabel("Умное исправление: подготовка локальной модели…")
+            self.check_btn.SetLabel("&Остановить проверку")
+            self._update_action_states()
+            threading.Thread(
+                target=self._smart_worker,
+                args=(generation, revision, blocks, self._check_cancel),
+                daemon=True,
+            ).start()
+
+        def _smart_progress(self, generation: int, done: int, total: int) -> None:
+            if generation == self._check_generation and self._smart_running:
+                self.issues_label.SetLabel(
+                    f"Умное исправление: проверено абзацев {done} из {total}. "
+                    "Текст и фокус не меняются до окончания."
+                )
+
+        def _smart_worker(self, generation, revision, blocks, cancel_event) -> None:
+            result = None
+            error = None
+            try:
+                checker = get_russian_spellchecker()
+                with LocalSmartEngine() as engine:
+                    result = improve_blocks(
+                        blocks,
+                        spellchecker=checker,
+                        engine=engine,
+                        cancel_event=cancel_event,
+                        progress=lambda done, total: wx.CallAfter(
+                            self._smart_progress, generation, done, total
+                        ),
+                    )
+            except Exception as exc:
+                error = str(exc)
+            wx.CallAfter(
+                self._finish_smart,
+                generation, revision, blocks, result, error, cancel_event.is_set(),
+            )
+
+        def _finish_smart(
+            self, generation, revision, previous_blocks, result, error, cancelled
+        ) -> None:
+            if generation != self._check_generation:
+                return
+            self._check_running = False
+            self._smart_running = False
+            self.check_btn.SetLabel("&Проверить ошибки")
+            self._update_action_states()
+            if error:
+                self.issues_label.SetLabel(f"Умное исправление недоступно: {error}")
+                wx.MessageBox(error, "Умное исправление", wx.OK | wx.ICON_ERROR, self)
+                return
+            if cancelled or result is None or revision != self._revision:
+                self.issues_label.SetLabel(
+                    "Умное исправление остановлено: текст не изменён."
+                )
+                wx.MessageBox(
+                    "Умное исправление остановлено. Текст не изменён.",
+                    "Умное исправление", wx.OK | wx.ICON_INFORMATION, self,
+                )
+                return
+            changed_indices = [
+                index for index, (old, new) in enumerate(zip(previous_blocks, result.blocks))
+                if old.text != new.text
+            ]
+            if changed_indices:
+                self._autofix_history.append(previous_blocks)
+                self.blocks = result.blocks
+                self._revision += 1
+                self.changed_any = True
+                self._last_changes = describe_autofix_changes(previous_blocks, self.blocks)
+                for index in changed_indices:
+                    self._set_list_item(index)
+                if self._current not in changed_indices:
+                    self._select_block(changed_indices[0])
+                else:
+                    self._refresh_current_text()
+            uncertain = result.uncertain
+            summary = (
+                f"Умное исправление: принято исправлений слов: "
+                f"{len(result.corrections)} в {len(changed_indices)} абзацах. "
+                f"Абзацев, требующих ручной проверки: {len(uncertain)}. "
+            )
+            if uncertain:
+                shown = ", ".join(str(i + 1) for i in uncertain[:20])
+                summary += f"Номера: {shown}" + ("…" if len(uncertain) > 20 else ".")
+            summary += (
+                "\nПодробности — кнопка «Показать изменения…». "
+                "Автоматически не принятые изменения текста не меняют."
+            )
+            self.issues_label.SetLabel(
+                f"Умное исправление завершено. Исправлено слов: "
+                f"{len(result.corrections)}. Требуют проверки абзацев: {len(uncertain)}."
+            )
+            self.message_label.SetLabel("")
+            wx.MessageBox(summary, "Умное исправление", wx.OK | wx.ICON_INFORMATION, self)
 
         def _autofix_worker(
             self, generation, revision, blocks, cancel_event, excluded_words
