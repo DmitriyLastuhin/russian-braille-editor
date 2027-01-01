@@ -6,12 +6,15 @@ import pytest
 
 from brf_converter.braille_transcode import (
     ENCODING_BRF,
+    ENCODING_CHTENIE,
     ENCODING_GOST,
     ENCODING_LOGOS,
     ENCODING_UNICODE,
     BrailleTranscodeError,
     brf_to_cells,
+    chtenie_to_cells,
     cells_to_brf,
+    cells_to_chtenie,
     cells_to_gost,
     cells_to_logos,
     convert_cells,
@@ -382,4 +385,75 @@ def test_cli_logos_default_target_is_brf(tmp_path, capsys):
     code = main([str(source), "-o", str(out), "--braille-source", "logos"])
     assert code == 0
     assert (out / "logos-probe-braille.brf").read_bytes() == b"PRIWET MIR\r\n"
+    assert "1 из 1" in capsys.readouterr().out
+
+
+def test_chtenie_matches_gost_on_letters_and_differs_on_eight_symbols():
+    assert chtenie_to_cells("привет мир") == _first_unicode_line()
+    chars = "#@^{|}~№"
+    masks = [0x3C, 0x01, 0x18, 0x2F, 0x33, 0x3D, 0x08, 0x1D]
+    assert chtenie_to_cells(chars) == "".join(chr(0x2800 + m) for m in masks)
+    assert chtenie_to_cells("#") != gost_to_cells("#")
+    assert chtenie_to_cells("№") != gost_to_cells("№")
+
+
+def test_chtenie_table_covers_all_six_dot_cells_and_has_222_pairs():
+    from brf_converter.chtenie_table import CHTENIE_TABLE
+
+    pairs = [token.split(":") for token in CHTENIE_TABLE.split()]
+    masks = {int(mask, 16) for _, mask in pairs}
+    assert len(pairs) == 222
+    assert set(range(64)) <= masks
+
+
+def test_chtenie_round_trip_of_full_unicode_book_preserves_all_cells():
+    source = _unicode_sample()
+    chtenie, warnings = convert_cells(source, ENCODING_UNICODE, ENCODING_CHTENIE)
+    assert warnings == []
+    back, warnings2 = convert_cells(chtenie, ENCODING_CHTENIE, ENCODING_UNICODE)
+    assert warnings2 == []
+    assert back == source
+
+
+def test_brf_to_chtenie_and_back_preserves_the_book():
+    source = _brf_sample()
+    chtenie, warnings = convert_cells(source, ENCODING_BRF, ENCODING_CHTENIE)
+    assert warnings == []
+    back, warnings2 = convert_cells(chtenie, ENCODING_CHTENIE, ENCODING_BRF)
+    assert warnings2 == []
+    assert back == source
+
+
+def test_chtenie_rejects_character_outside_its_table():
+    with pytest.raises(BrailleTranscodeError) as error:
+        chtenie_to_cells("привет € мир")
+    assert "кодировке «Чтение»" in str(error.value)
+    assert "строка 1" in str(error.value)
+
+
+def test_transcode_file_chtenie_to_brf_writes_ascii(tmp_path):
+    source = tmp_path / "chtenie-probe.txt"
+    source.write_bytes("привет мир\r\n".encode("cp866"))
+    result = transcode_file(source, tmp_path, source=ENCODING_CHTENIE, target=ENCODING_BRF)
+    assert result.ok and result.output_path.name == "chtenie-probe-braille.brf"
+    assert result.output_path.read_bytes() == b"PRIWET MIR\r\n"
+
+
+def test_transcode_file_brf_to_chtenie_writes_cp866(tmp_path):
+    source = tmp_path / "book.brf"
+    source.write_bytes(b"PRIWET MIR\r\n")
+    result = transcode_file(source, tmp_path, source=ENCODING_BRF, target=ENCODING_CHTENIE)
+    assert result.ok and result.output_path.name == "book-chtenie.txt"
+    assert result.output_path.read_bytes().decode("cp866") == "привет мир\r\n"
+
+
+def test_cli_chtenie_default_target_is_brf(tmp_path, capsys):
+    from brf_converter.cli import main
+
+    source = tmp_path / "chtenie-probe.txt"
+    source.write_bytes("привет мир\r\n".encode("cp866"))
+    out = tmp_path / "out"
+    code = main([str(source), "-o", str(out), "--braille-source", "chtenie"])
+    assert code == 0
+    assert (out / "chtenie-probe-braille.brf").read_bytes() == b"PRIWET MIR\r\n"
     assert "1 из 1" in capsys.readouterr().out
