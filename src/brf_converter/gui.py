@@ -1817,7 +1817,11 @@ def main(argv: list[str] | None = None) -> int:
 
         # ------------------------------------------------------------------ UI
         def _build(self) -> None:
-            panel = wx.Panel(self)
+            # Параметров много, поэтому на небольших экранах и при крупном
+            # шрифте окно должно прокручиваться, а не сжимать список файлов и
+            # журнал до нулевой высоты.
+            panel = wx.ScrolledWindow(self, style=wx.VSCROLL | wx.TAB_TRAVERSAL)
+            panel.SetScrollRate(0, 20)
             root = wx.BoxSizer(wx.VERTICAL)
 
             title = wx.StaticText(panel, label=APP_NAME)
@@ -1914,7 +1918,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             self.all_separators_check.SetValue(False)
             self.footnotes_check = wx.CheckBox(
-                params_parent, label="Сохранять сноски &и примечания"
+                params_parent, label="&Сохранять сноски и примечания"
             )
             self.footnotes_check.SetValue(True)
             self.hyphenation_check = wx.CheckBox(
@@ -1990,13 +1994,13 @@ def main(argv: list[str] | None = None) -> int:
             root.Add(params_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
             action_sizer = wx.BoxSizer(wx.HORIZONTAL)
-            self.convert_btn = wx.Button(panel, label="&Создать Брайль")
+            self.convert_btn = wx.Button(panel, label="Созд&ать Брайль")
             self.convert_btn.SetMinSize((200, 38))
             self.smart_convert_btn = wx.Button(
                 panel, label="&Исправить всю книгу и создать Брайль"
             )
             self.smart_convert_btn.SetMinSize((350, 38))
-            self.cancel_btn = wx.Button(panel, label="О&становить")
+            self.cancel_btn = wx.Button(panel, label="Остано&вить")
             self.cancel_btn.SetMinSize((130, 38))
             self.open_folder_btn = wx.Button(panel, label="&Открыть папку с результатами")
             self.open_folder_btn.SetMinSize((240, 38))
