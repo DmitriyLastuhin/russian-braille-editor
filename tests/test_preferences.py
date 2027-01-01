@@ -53,17 +53,20 @@ def test_renamed_settings_folder_reads_old_file_and_saves_new(tmp_path, monkeypa
     old_data = {"width": 32, "hyphenate": False, "output_dir": str(tmp_path / "out")}
     old.write_text(json.dumps(old_data, ensure_ascii=False), encoding="utf-8")
 
-    # До первого сохранения читаем прежние настройки, но новый путь ещё пуст.
+    # Перенос происходит сразу: новый файл создаётся, прежний уходит в резерв.
     assert load_settings() == old_data
-    assert not new.exists()
+    assert new.is_file()
+    assert json.loads(new.read_text("utf-8")) == old_data
+    backup = old.with_name(old.name + ".migrated-bak")
+    assert backup.is_file() and not old.exists()
+    assert json.loads(backup.read_text("utf-8")) == old_data
 
     new_data = {**old_data, "width": 36}
     save_settings(new_data)
     assert new.is_file()
     assert json.loads(new.read_text("utf-8")) == new_data
     assert load_settings() == new_data
-    # Старый файл остаётся нетронутым резервным источником.
-    assert json.loads(old.read_text("utf-8")) == old_data
+    assert json.loads(backup.read_text("utf-8")) == old_data
 
 
 def test_cyrillic_beta32_settings_are_migrated_before_older_ones(tmp_path, monkeypatch):
@@ -81,16 +84,65 @@ def test_cyrillic_beta32_settings_are_migrated_before_older_ones(tmp_path, monke
     old.parent.mkdir(parents=True)
     interim.parent.mkdir(parents=True)
     old.write_text('{"width": 25}', encoding="utf-8")
-    interim_data = {"width": 37, "braille_format": "brf"}
+    interim_data = {
+        "width": 37,
+        "braille_format": "brf",
+        "output_clean_text": True,
+        "output_emotion_text": True,
+        "output_settings_revision": 2,
+        "output_dir": str(tmp_path / "Documents" / "Русский редактор Брайля"),
+    }
     interim.write_text(json.dumps(interim_data), encoding="utf-8")
 
     # Кириллическая папка беты 32 новее старой папки BRF Converter.
-    assert load_settings() == interim_data
-    assert not new.exists()
+    # Выбор BRF и TXT из старой версии не переносится: действуют новые значения.
+    expected = {
+        "width": 37,
+        "output_dir": str(tmp_path / "Documents" / "Russian Braille Editor"),
+    }
+    assert load_settings() == expected
+    assert json.loads(new.read_text("utf-8")) == expected
+    interim_backup = interim.with_name(interim.name + ".migrated-bak")
+    old_backup = old.with_name(old.name + ".migrated-bak")
+    assert interim_backup.is_file() and not interim.exists()
+    assert old_backup.is_file() and not old.exists()
 
     save_settings({"width": 38})
     assert json.loads(new.read_text("utf-8")) == {"width": 38}
     assert load_settings() == {"width": 38}
-    # Оба прежних файла остались резервными копиями.
-    assert json.loads(interim.read_text("utf-8")) == interim_data
-    assert json.loads(old.read_text("utf-8")) == {"width": 25}
+    # Содержимое прежних файлов целиком сохранено в резервных копиях.
+    assert json.loads(interim_backup.read_text("utf-8")) == interim_data
+    assert json.loads(old_backup.read_text("utf-8")) == {"width": 25}
+
+
+def test_deleting_current_settings_returns_clean_defaults(tmp_path, monkeypatch):
+    if os.name == "nt":
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    old = preferences.legacy_settings_path()
+    old.parent.mkdir(parents=True)
+    old.write_text(
+        json.dumps({
+            "width": 34,
+            "braille_format": "brf",
+            "output_clean_text": True,
+            "output_emotion_text": True,
+            "output_settings_revision": 2,
+        }),
+        encoding="utf-8",
+    )
+
+    # Первый запуск переносит общие параметры, но не прежний выбор BRF/TXT.
+    assert load_settings() == {"width": 34}
+    new = preferences.settings_path()
+    assert new.is_file()
+
+    # Пользователь удаляет текущие настройки. Прежний файл уже переименован
+    # в резервную копию и не должен возвращать формат BRF.
+    new.unlink()
+    assert load_settings() == {}
+    assert not preferences.interim_settings_path().exists()
+    assert not old.exists()
+    assert old.with_name(old.name + ".migrated-bak").is_file()

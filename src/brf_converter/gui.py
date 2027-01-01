@@ -34,7 +34,9 @@ from .proofread import Issue, check_blocks, check_spelling
 from .spellcheck import SpellcheckError, get_russian_spellchecker
 
 
-_OUTPUT_SETTINGS_REVISION = 2
+# 3: после исправления «воскресающих» старых настроек один раз заново
+# применяем выбор по умолчанию — русский BRL и оба TXT выключены.
+_OUTPUT_SETTINGS_REVISION = 3
 
 
 def load_autofix_excluded_words() -> set[str]:
