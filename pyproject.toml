@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "russian-braille-editor"
-version = "2.0.0"
-description = "Русский редактор Брайля / Russian Braille Editor — документы в BRL для eMotion и стандартный BRF, проверка и правка текста"
+version = "3.0.0"
+description = "Русский редактор Брайля / Russian Braille Editor — документы в BRL и BRF, безопасная очистка текста и необязательное локальное умное исправление всей книги"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

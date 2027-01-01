@@ -5,4 +5,4 @@ by default directly into Russian-code BRL, and optionally into standard ASCII
 BRF for other readers.
 """
 
-__version__ = "2.0.0"
+__version__ = "3.0.0"
